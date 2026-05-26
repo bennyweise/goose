@@ -557,13 +557,13 @@ impl Clone for Manager {
     }
 }
 
-/// Serve a Manager until all expected Workers have registered.
-pub async fn serve_manager_until_registered(
+/// Serve a Manager through the full Worker lifecycle.
+pub async fn serve_manager(
     manager: Manager,
     bind_host: &str,
     bind_port: u16,
 ) -> Result<(), ManagerError> {
-    serve_manager_until_registered_with_timeout(
+    serve_manager_with_timeout(
         manager,
         bind_host,
         bind_port,
@@ -573,7 +573,7 @@ pub async fn serve_manager_until_registered(
 }
 
 /// Serve a Manager with a bounded lifecycle timeout.
-pub async fn serve_manager_until_registered_with_timeout(
+pub async fn serve_manager_with_timeout(
     manager: Manager,
     bind_host: &str,
     bind_port: u16,

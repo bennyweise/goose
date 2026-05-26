@@ -1270,7 +1270,7 @@ impl GooseAttack {
             self.configuration.manager_bind_port,
             expect_workers
         );
-        gaggle::serve_manager_until_registered_with_timeout(
+        gaggle::serve_manager_with_timeout(
             manager,
             &self.configuration.manager_bind_host,
             self.configuration.manager_bind_port,
