@@ -2984,4 +2984,78 @@ mod tests {
         assert_eq!(worker_metrics.total_users, 1);
         assert_eq!(worker_metrics.maximum_users, 1);
     }
+
+    #[cfg(feature = "gaggle")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn gaggle_execute_distributes_users_across_two_workers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("test should reserve an ephemeral port");
+        let port = listener
+            .local_addr()
+            .expect("test listener should have an address")
+            .port()
+            .to_string();
+        drop(listener);
+        let server = MockServer::start();
+        let _mock = server.mock(|when, then| {
+            when.method(GET).path("/");
+            then.status(200).body("ok");
+        });
+        let server_url = server.base_url();
+
+        let manager_configuration = GooseConfiguration::parse_args_default(&[
+            "--manager",
+            "--expect-workers",
+            "2",
+            "--manager-bind-host",
+            "127.0.0.1",
+            "--manager-bind-port",
+            &port,
+            "--host",
+            &server_url,
+            "--users",
+            "2",
+            "--iterations",
+            "1",
+            "--quiet",
+        ])
+        .expect("manager configuration should parse");
+        let worker_configuration = GooseConfiguration::parse_args_default(&[
+            "--worker",
+            "--manager-host",
+            "127.0.0.1",
+            "--manager-port",
+            &port,
+            "--quiet",
+        ])
+        .expect("worker configuration should parse");
+
+        let manager = tokio::spawn(gaggle_attack(manager_configuration).execute());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let worker_1 = tokio::spawn(gaggle_attack(worker_configuration.clone()).execute());
+        let worker_2 = tokio::spawn(gaggle_attack(worker_configuration).execute());
+        let worker_1_metrics = worker_1
+            .await
+            .expect("first worker task should not panic")
+            .expect("first worker should complete");
+        let worker_2_metrics = worker_2
+            .await
+            .expect("second worker task should not panic")
+            .expect("second worker should complete");
+        let manager_metrics = manager
+            .await
+            .expect("manager task should not panic")
+            .expect("manager should complete after worker registration");
+
+        assert_eq!(manager_metrics.hash, worker_1_metrics.hash);
+        assert_eq!(manager_metrics.hash, worker_2_metrics.hash);
+        assert_eq!(manager_metrics.total_users, 2);
+        assert_eq!(manager_metrics.maximum_users, 2);
+        assert_eq!(manager_metrics.requests["GET /"].success_count, 2);
+        assert_eq!(manager_metrics.transactions[0][0].counter, 2);
+        assert_eq!(manager_metrics.scenarios[0].counter, 2);
+        assert_eq!(worker_1_metrics.total_users, 1);
+        assert_eq!(worker_2_metrics.total_users, 1);
+    }
 }
