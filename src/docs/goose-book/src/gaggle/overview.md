@@ -1,10 +1,12 @@
 # Gaggle: Distributed Load Test
 
-**NOTE: Gaggle support was temporarily removed as of Goose 0.17.0 (see https://github.com/tag1consulting/goose/pull/529). Use Goose 0.16.4 if you need the functionality described in this section.**
+Goose supports distributed load testing. A Gaggle is one Goose process running in [Manager mode](manager.md), and 1 or more Goose processes running in [Worker mode](worker.md). The Manager coordinates starting and stopping the Workers, distributes the effective load test configuration, and collects aggregated metrics. Gaggle support is a [cargo feature that must be enabled at compile-time](technical.md#compile-time-feature). To launch a Gaggle, you must copy your load test application to all servers from which you wish to generate load.
 
-Goose also supports distributed load testing. A Gaggle is one Goose process running in [Manager mode](manager.md), and 1 or more Goose processes running in [Worker mode](worker.md). The Manager coordinates starting and stopping the Workers, and collects aggregated metrics. Gaggle support is a [cargo feature that must be enabled at compile-time](technical.md#compile-time-feature). To launch a Gaggle, you must copy your load test application to all servers from which you wish to generate load.
+It is strongly recommended that the same load test application be copied to all servers involved in a Gaggle. By default, Goose verifies that the load test is identical by comparing a hash of all load test rules. Telling it to skip this check can cause the load test to fail or panic (for example, if a Worker defines a different number of transactions or scenarios than the Manager).
 
-It is strongly recommended that the same load test application be copied to all servers involved in a Gaggle. By default, Goose will verify that the load test is identical by comparing a hash of all load test rules. Telling it to skip this check can cause the load test to panic (for example, if a Worker defines a different number of transactions or scenarios than the Manager).
+The Manager is the source of truth for load-test configuration. Workers inherit the Manager's host, user count, timing, metric flags, and iteration settings. Goose divides the configured user count across all expected Workers so `--users 100 --expect-workers 4` runs approximately 25 users on each Worker.
+
+The Manager waits for all expected Workers to register, sends the run command, waits for completion and metrics, and then shuts Workers down. If Workers do not connect or finish in time, the Manager exits with an error instead of waiting forever. The wait is controlled by [`--gaggle-timeout`](config.md#run-time-options), which defaults to 60 seconds per lifecycle stage.
 
 ## Load Testing At Scale
 

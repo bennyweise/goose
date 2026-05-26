@@ -42,6 +42,7 @@ The following defaults can be configured with a `usize` integer:
  - verbosity: `GooseDefault::Verbose`
  - maximum requests per second: `GooseDefault::ThrottleRequests`
  - number of Workers to expect: `GooseDefault::ExpectWorkers`
+ - Gaggle Manager lifecycle timeout, in seconds: `GooseDefault::GaggleTimeout`
  - port to bind telnet Controller to: `GooseDefault::TelnetPort`
  - port to bind WebSocket Controller to: `GooseDefault::WebSocketPort`
  - port to bind Manager to: `GooseDefault::ManagerBindPort`

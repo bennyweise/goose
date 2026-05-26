@@ -7,7 +7,7 @@ An interface that allows real-time control of a running Goose load test. Goose p
 A phenomenon that occurs in load testing when the measurement system inadvertently excludes the results of requests that were affected by server slowdowns, leading to misleadingly optimistic performance metrics. Goose includes [Coordinated Omission Mitigation](./coordinated-omission/mitigation.html) functionality to detect and correct for this.
 
 ## Gaggle
-Goose's distributed load testing functionality that allows running coordinated load tests across multiple machines. A Gaggle consists of one Manager and multiple Workers. **Note:** Gaggle support was temporarily removed in Goose 0.17.0.
+Goose's distributed load testing functionality that allows running coordinated load tests across multiple machines. A Gaggle consists of one Manager and multiple Workers.
 
 ## GooseAttack
 A load test defined by one or more [Scenarios](#scenario) with one or more [Transactions](#transaction).
