@@ -1,0 +1,136 @@
+syntax = "proto3";
+
+package gaggle;
+
+service Gaggle {
+  rpc RegisterWorker(RegisterWorkerRequest) returns (stream ManagerCommand);
+  rpc StreamMetrics(stream WorkerMetric) returns (StreamMetricsResponse);
+  rpc SendStatus(WorkerStatus) returns (Empty);
+}
+
+message RegisterWorkerRequest {
+  string worker_id = 1;
+  uint64 load_test_hash = 2;
+  string goose_version = 3;
+  uint32 protocol_version = 4;
+}
+
+message ManagerCommand {
+  enum Command {
+    PREPARE = 0;
+    RUN = 1;
+    STOP = 2;
+    SHUTDOWN = 3;
+  }
+
+  Command command = 1;
+  EffectiveWorkerConfig config = 2;
+}
+
+message EffectiveWorkerConfig {
+  uint32 worker_index = 1;
+  uint32 worker_count = 2;
+  uint64 users = 3;
+  string host = 4;
+  string run_time = 5;
+  string increase_time = 6;
+  string increase_rate = 7;
+  string decrease_time = 8;
+  string decrease_rate = 9;
+  bool no_metrics = 10;
+  bool no_transaction_metrics = 11;
+  bool no_scenario_metrics = 12;
+  bool no_reset_metrics = 13;
+  bool no_status_codes = 14;
+}
+
+message WorkerMetric {
+  oneof metric {
+    RequestMetric request = 1;
+    TransactionMetric transaction = 2;
+    ScenarioMetric scenario = 3;
+    CombinedMetric all = 4;
+  }
+}
+
+message CombinedMetric {
+  RequestMetric request = 1;
+  TransactionMetric transaction = 2;
+  ScenarioMetric scenario = 3;
+}
+
+message RequestMetric {
+  uint64 elapsed = 1;
+  uint64 scenario_index = 2;
+  string scenario_name = 3;
+  uint64 transaction_index = 4;
+  TransactionName transaction_name = 5;
+  RawRequest raw = 6;
+  string name = 7;
+  string final_url = 8;
+  bool redirected = 9;
+  uint64 response_time = 10;
+  uint32 status_code = 11;
+  bool success = 12;
+  bool update = 13;
+  uint64 user = 14;
+  string error = 15;
+  uint64 coordinated_omission_elapsed = 16;
+  uint64 user_cadence = 17;
+}
+
+message TransactionMetric {
+  uint64 elapsed = 1;
+  uint64 scenario_index = 2;
+  uint64 transaction_index = 3;
+  string name = 4;
+  uint64 run_time = 5;
+  bool success = 6;
+  uint64 user = 7;
+}
+
+message ScenarioMetric {
+  uint64 elapsed = 1;
+  string name = 2;
+  uint64 index = 3;
+  uint64 run_time = 4;
+  uint64 user = 5;
+}
+
+message TransactionName {
+  oneof name {
+    string inherit_name_by_requests = 1;
+    string transaction_only = 2;
+  }
+}
+
+message RawRequest {
+  GooseMethod method = 1;
+  string url = 2;
+  repeated string headers = 3;
+  string body = 4;
+  string custom_method = 5;
+}
+
+enum GooseMethod {
+  DELETE = 0;
+  GET = 1;
+  HEAD = 2;
+  PATCH = 3;
+  POST = 4;
+  PUT = 5;
+  CUSTOM = 6;
+}
+
+message WorkerStatus {
+  string worker_id = 1;
+  uint64 active_users = 2;
+  uint64 total_users = 3;
+  uint64 completed_users = 4;
+  string phase = 5;
+  string last_error = 6;
+}
+
+message StreamMetricsResponse {}
+
+message Empty {}

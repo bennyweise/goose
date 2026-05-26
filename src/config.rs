@@ -222,6 +222,39 @@ pub struct GooseConfiguration {
     /// Disables validation of https certificates
     #[options(no_short)]
     pub accept_invalid_certs: bool,
+
+    /// Enables Manager mode
+    #[cfg(feature = "gaggle")]
+    #[options(no_short, help = "Enables Manager mode\n\nGaggle:")]
+    pub manager: bool,
+    /// Sets how many Workers to expect
+    #[cfg(feature = "gaggle")]
+    #[options(no_short, meta = "VALUE")]
+    pub expect_workers: Option<usize>,
+    /// Sets host Manager listens on (default: 0.0.0.0)
+    #[cfg(feature = "gaggle")]
+    #[options(no_short, meta = "HOST")]
+    pub manager_bind_host: String,
+    /// Sets port Manager listens on (default: 5115)
+    #[cfg(feature = "gaggle")]
+    #[options(no_short, meta = "PORT")]
+    pub manager_bind_port: u16,
+    /// Enables Worker mode
+    #[cfg(feature = "gaggle")]
+    #[options(no_short)]
+    pub worker: bool,
+    /// Sets host Worker connects to (default: 127.0.0.1)
+    #[cfg(feature = "gaggle")]
+    #[options(no_short, meta = "HOST")]
+    pub manager_host: String,
+    /// Sets port Worker connects to (default: 5115)
+    #[cfg(feature = "gaggle")]
+    #[options(no_short, meta = "PORT")]
+    pub manager_port: u16,
+    /// Ignore load test hash validation
+    #[cfg(feature = "gaggle")]
+    #[options(no_short)]
+    pub no_hash_check: bool,
 }
 
 /// Optionally defines a subset of active Scenarios to run during a load test.
@@ -368,6 +401,30 @@ pub(crate) struct GooseDefaults {
     pub websocket_port: Option<u16>,
     /// An optional default for not validating https certificates.
     pub accept_invalid_certs: Option<bool>,
+    /// An optional default for enabling Manager mode.
+    #[cfg(feature = "gaggle")]
+    pub manager: Option<bool>,
+    /// An optional default for the number of Workers to expect.
+    #[cfg(feature = "gaggle")]
+    pub expect_workers: Option<usize>,
+    /// An optional default for the host the Manager listens on.
+    #[cfg(feature = "gaggle")]
+    pub manager_bind_host: Option<String>,
+    /// An optional default for the port the Manager listens on.
+    #[cfg(feature = "gaggle")]
+    pub manager_bind_port: Option<u16>,
+    /// An optional default for enabling Worker mode.
+    #[cfg(feature = "gaggle")]
+    pub worker: Option<bool>,
+    /// An optional default for the host the Worker connects to.
+    #[cfg(feature = "gaggle")]
+    pub manager_host: Option<String>,
+    /// An optional default for the port the Worker connects to.
+    #[cfg(feature = "gaggle")]
+    pub manager_port: Option<u16>,
+    /// An optional default for disabling Gaggle hash validation.
+    #[cfg(feature = "gaggle")]
+    pub no_hash_check: Option<bool>,
     /// An optional default for PDF generation timeout (seconds).
     #[cfg(feature = "pdf-reports")]
     pub pdf_timeout: Option<u64>,
@@ -479,6 +536,30 @@ pub enum GooseDefault {
     WebSocketPort,
     /// An optional default for not validating https certificates.
     AcceptInvalidCerts,
+    /// An optional default for enabling Manager mode.
+    #[cfg(feature = "gaggle")]
+    Manager,
+    /// An optional default for the number of Workers to expect.
+    #[cfg(feature = "gaggle")]
+    ExpectWorkers,
+    /// An optional default for the host the Manager listens on.
+    #[cfg(feature = "gaggle")]
+    ManagerBindHost,
+    /// An optional default for the port the Manager listens on.
+    #[cfg(feature = "gaggle")]
+    ManagerBindPort,
+    /// An optional default for enabling Worker mode.
+    #[cfg(feature = "gaggle")]
+    Worker,
+    /// An optional default for the host the Worker connects to.
+    #[cfg(feature = "gaggle")]
+    ManagerHost,
+    /// An optional default for the port the Worker connects to.
+    #[cfg(feature = "gaggle")]
+    ManagerPort,
+    /// An optional default for disabling Gaggle hash validation.
+    #[cfg(feature = "gaggle")]
+    NoHashCheck,
     /// An optional default for PDF generation timeout (seconds).
     #[cfg(feature = "pdf-reports")]
     PdfTimeout,
@@ -629,6 +710,12 @@ impl GooseDefaultType<&str> for GooseAttack {
             GooseDefault::Timeout => self.defaults.timeout = Some(value.to_string()),
             GooseDefault::TransactionLog => self.defaults.transaction_log = Some(value.to_string()),
             GooseDefault::WebSocketHost => self.defaults.websocket_host = Some(value.to_string()),
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ManagerBindHost => {
+                self.defaults.manager_bind_host = Some(value.to_string())
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ManagerHost => self.defaults.manager_host = Some(value.to_string()),
             // Otherwise display a helpful and explicit error.
             GooseDefault::Users
             | GooseDefault::IncreaseTime
@@ -641,6 +728,18 @@ impl GooseDefaultType<&str> for GooseAttack {
             | GooseDefault::ThrottleRequests
             | GooseDefault::TelnetPort
             | GooseDefault::WebSocketPort => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: value.to_string(),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value}) expected usize value, received &str"
+                    ),
+                });
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ExpectWorkers
+            | GooseDefault::ManagerBindPort
+            | GooseDefault::ManagerPort => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: value.to_string(),
@@ -666,6 +765,16 @@ impl GooseDefaultType<&str> for GooseAttack {
             | GooseDefault::StickyFollow
             | GooseDefault::NoGranularData
             | GooseDefault::AcceptInvalidCerts => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: value.to_string(),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value}) expected bool value, received &str"
+                    ),
+                });
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::Manager | GooseDefault::Worker | GooseDefault::NoHashCheck => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: value.to_string(),
@@ -726,6 +835,12 @@ impl GooseDefaultType<usize> for GooseAttack {
             GooseDefault::ThrottleRequests => self.defaults.throttle_requests = Some(value),
             GooseDefault::TelnetPort => self.defaults.telnet_port = Some(value as u16),
             GooseDefault::WebSocketPort => self.defaults.websocket_port = Some(value as u16),
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ExpectWorkers => self.defaults.expect_workers = Some(value),
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ManagerBindPort => self.defaults.manager_bind_port = Some(value as u16),
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ManagerPort => self.defaults.manager_port = Some(value as u16),
             #[cfg(feature = "pdf-reports")]
             GooseDefault::PdfTimeout => {
                 self.defaults.pdf_timeout = Some(value as u64)
@@ -746,8 +861,17 @@ impl GooseDefaultType<usize> for GooseAttack {
             | GooseDefault::TestPlan
             | GooseDefault::Timeout
             | GooseDefault::TransactionLog
-            | GooseDefault::WebSocketHost
-            => {
+            | GooseDefault::WebSocketHost => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: format!("{value}"),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value}) expected &str value, received usize"
+                    ),
+                })
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ManagerBindHost | GooseDefault::ManagerHost => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value}"),
@@ -772,6 +896,16 @@ impl GooseDefaultType<usize> for GooseAttack {
             | GooseDefault::StickyFollow
             | GooseDefault::NoGranularData
             | GooseDefault::AcceptInvalidCerts => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: format!("{value}"),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value}) expected bool value, received usize"
+                    ),
+                })
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::Manager | GooseDefault::Worker | GooseDefault::NoHashCheck => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value}"),
@@ -828,6 +962,12 @@ impl GooseDefaultType<bool> for GooseAttack {
             GooseDefault::NoStatusCodes => self.defaults.no_status_codes = Some(value),
             GooseDefault::StickyFollow => self.defaults.sticky_follow = Some(value),
             GooseDefault::NoGranularData => self.defaults.no_granular_report = Some(value),
+            #[cfg(feature = "gaggle")]
+            GooseDefault::Manager => self.defaults.manager = Some(value),
+            #[cfg(feature = "gaggle")]
+            GooseDefault::Worker => self.defaults.worker = Some(value),
+            #[cfg(feature = "gaggle")]
+            GooseDefault::NoHashCheck => self.defaults.no_hash_check = Some(value),
             // Otherwise display a helpful and explicit error.
             GooseDefault::DebugLog
             | GooseDefault::ErrorLog
@@ -844,8 +984,17 @@ impl GooseDefaultType<bool> for GooseAttack {
             | GooseDefault::TestPlan
             | GooseDefault::Timeout
             | GooseDefault::TransactionLog
-            | GooseDefault::WebSocketHost
-            => {
+            | GooseDefault::WebSocketHost => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: format!("{value}"),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value}) expected &str value, received bool"
+                    ),
+                })
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ManagerBindHost | GooseDefault::ManagerHost => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value}"),
@@ -866,6 +1015,18 @@ impl GooseDefaultType<bool> for GooseAttack {
             | GooseDefault::ThrottleRequests
             | GooseDefault::TelnetPort
             | GooseDefault::WebSocketPort => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: format!("{value}"),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value}) expected usize value, received bool"
+                    ),
+                })
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ExpectWorkers
+            | GooseDefault::ManagerBindPort
+            | GooseDefault::ManagerPort => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value}"),
@@ -935,8 +1096,17 @@ impl GooseDefaultType<GooseCoordinatedOmissionMitigation> for GooseAttack {
             | GooseDefault::NoStatusCodes
             | GooseDefault::StickyFollow
             | GooseDefault::NoGranularData
-            | GooseDefault::AcceptInvalidCerts
-            => {
+            | GooseDefault::AcceptInvalidCerts => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: format!("{value:?}"),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value:?}) expected bool value, received GooseCoordinatedOmissionMitigation"
+                    ),
+                })
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::Manager | GooseDefault::Worker | GooseDefault::NoHashCheck => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value:?}"),
@@ -961,8 +1131,17 @@ impl GooseDefaultType<GooseCoordinatedOmissionMitigation> for GooseAttack {
             | GooseDefault::TestPlan
             | GooseDefault::Timeout
             | GooseDefault::TransactionLog
-            | GooseDefault::WebSocketHost
-            => {
+            | GooseDefault::WebSocketHost => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: format!("{value:?}"),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value:?}) expected &str value, received GooseCoordinatedOmissionMitigation"
+                    ),
+                })
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ManagerBindHost | GooseDefault::ManagerHost => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value:?}"),
@@ -983,6 +1162,18 @@ impl GooseDefaultType<GooseCoordinatedOmissionMitigation> for GooseAttack {
             | GooseDefault::ThrottleRequests
             | GooseDefault::TelnetPort
             | GooseDefault::WebSocketPort => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: format!("{value:?}"),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value:?}) expected usize value, received GooseCoordinatedOmissionMitigation"
+                    ),
+                })
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ExpectWorkers
+            | GooseDefault::ManagerBindPort
+            | GooseDefault::ManagerPort => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value:?}"),
@@ -1047,8 +1238,17 @@ impl GooseDefaultType<GooseLogFormat> for GooseAttack {
             | GooseDefault::NoStatusCodes
             | GooseDefault::StickyFollow
             | GooseDefault::NoGranularData
-            | GooseDefault::AcceptInvalidCerts
-            => {
+            | GooseDefault::AcceptInvalidCerts => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: format!("{value:?}"),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value:?}) expected bool value, received GooseCoordinatedOmissionMitigation"
+                    ),
+                })
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::Manager | GooseDefault::Worker | GooseDefault::NoHashCheck => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value:?}"),
@@ -1073,8 +1273,17 @@ impl GooseDefaultType<GooseLogFormat> for GooseAttack {
             | GooseDefault::TestPlan
             | GooseDefault::Timeout
             | GooseDefault::TransactionLog
-            | GooseDefault::WebSocketHost
-            => {
+            | GooseDefault::WebSocketHost => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: format!("{value:?}"),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value:?}) expected &str value, received GooseCoordinatedOmissionMitigation"
+                    ),
+                })
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ManagerBindHost | GooseDefault::ManagerHost => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value:?}"),
@@ -1095,6 +1304,18 @@ impl GooseDefaultType<GooseLogFormat> for GooseAttack {
             | GooseDefault::ThrottleRequests
             | GooseDefault::TelnetPort
             | GooseDefault::WebSocketPort => {
+                return Err(GooseError::InvalidOption {
+                    option: format!("GooseDefault::{key:?}"),
+                    value: format!("{value:?}"),
+                    detail: format!(
+                        "set_default(GooseDefault::{key:?}, {value:?}) expected usize value, received GooseCoordinatedOmissionMitigation"
+                    ),
+                })
+            }
+            #[cfg(feature = "gaggle")]
+            GooseDefault::ExpectWorkers
+            | GooseDefault::ManagerBindPort
+            | GooseDefault::ManagerPort => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value:?}"),
@@ -1995,6 +2216,175 @@ impl GooseConfiguration {
             ])
             .unwrap_or(false);
 
+        #[cfg(feature = "gaggle")]
+        {
+            // Configure `manager`.
+            self.manager = self
+                .get_value(vec![
+                    // Use --manager if set.
+                    GooseValue {
+                        value: Some(self.manager),
+                        filter: !self.manager,
+                        message: "manager",
+                    },
+                    // Otherwise use GooseDefault if set.
+                    GooseValue {
+                        value: defaults.manager,
+                        filter: defaults.manager.is_none(),
+                        message: "manager",
+                    },
+                ])
+                .unwrap_or(false);
+
+            // Configure `worker`.
+            self.worker = self
+                .get_value(vec![
+                    // Use --worker if set.
+                    GooseValue {
+                        value: Some(self.worker),
+                        filter: !self.worker,
+                        message: "worker",
+                    },
+                    // Otherwise use GooseDefault if set.
+                    GooseValue {
+                        value: defaults.worker,
+                        filter: defaults.worker.is_none(),
+                        message: "worker",
+                    },
+                ])
+                .unwrap_or(false);
+
+            // Configure `expect_workers`.
+            self.expect_workers = self.get_value(vec![
+                // Use --expect-workers if set.
+                GooseValue {
+                    value: self.expect_workers,
+                    filter: self.expect_workers.is_none(),
+                    message: "expect_workers",
+                },
+                // Otherwise use GooseDefault if set.
+                GooseValue {
+                    value: defaults.expect_workers,
+                    filter: defaults.expect_workers.is_none(),
+                    message: "expect_workers",
+                },
+            ]);
+
+            // Configure `manager_bind_host`.
+            self.manager_bind_host = self
+                .get_value(vec![
+                    // Use --manager-bind-host if set.
+                    GooseValue {
+                        value: Some(self.manager_bind_host.clone()),
+                        filter: self.manager_bind_host.is_empty(),
+                        message: "manager_bind_host",
+                    },
+                    // Otherwise use GooseDefault if set.
+                    GooseValue {
+                        value: defaults.manager_bind_host.clone(),
+                        filter: defaults.manager_bind_host.is_none(),
+                        message: "manager_bind_host",
+                    },
+                    // Otherwise use the built-in Gaggle default.
+                    GooseValue {
+                        value: Some("0.0.0.0".to_string()),
+                        filter: false,
+                        message: "",
+                    },
+                ])
+                .unwrap_or_default();
+
+            // Configure `manager_bind_port`.
+            self.manager_bind_port = self
+                .get_value(vec![
+                    // Use --manager-bind-port if set.
+                    GooseValue {
+                        value: Some(self.manager_bind_port),
+                        filter: self.manager_bind_port == 0,
+                        message: "manager_bind_port",
+                    },
+                    // Otherwise use GooseDefault if set.
+                    GooseValue {
+                        value: defaults.manager_bind_port,
+                        filter: defaults.manager_bind_port.is_none(),
+                        message: "manager_bind_port",
+                    },
+                    // Otherwise use the built-in Gaggle default.
+                    GooseValue {
+                        value: Some(5115),
+                        filter: false,
+                        message: "",
+                    },
+                ])
+                .unwrap_or(5115);
+
+            // Configure `manager_host`.
+            self.manager_host = self
+                .get_value(vec![
+                    // Use --manager-host if set.
+                    GooseValue {
+                        value: Some(self.manager_host.clone()),
+                        filter: self.manager_host.is_empty(),
+                        message: "manager_host",
+                    },
+                    // Otherwise use GooseDefault if set.
+                    GooseValue {
+                        value: defaults.manager_host.clone(),
+                        filter: defaults.manager_host.is_none(),
+                        message: "manager_host",
+                    },
+                    // Otherwise use the built-in Gaggle default.
+                    GooseValue {
+                        value: Some("127.0.0.1".to_string()),
+                        filter: false,
+                        message: "",
+                    },
+                ])
+                .unwrap_or_default();
+
+            // Configure `manager_port`.
+            self.manager_port = self
+                .get_value(vec![
+                    // Use --manager-port if set.
+                    GooseValue {
+                        value: Some(self.manager_port),
+                        filter: self.manager_port == 0,
+                        message: "manager_port",
+                    },
+                    // Otherwise use GooseDefault if set.
+                    GooseValue {
+                        value: defaults.manager_port,
+                        filter: defaults.manager_port.is_none(),
+                        message: "manager_port",
+                    },
+                    // Otherwise use the built-in Gaggle default.
+                    GooseValue {
+                        value: Some(5115),
+                        filter: false,
+                        message: "",
+                    },
+                ])
+                .unwrap_or(5115);
+
+            // Configure `no_hash_check`.
+            self.no_hash_check = self
+                .get_value(vec![
+                    // Use --no-hash-check if set.
+                    GooseValue {
+                        value: Some(self.no_hash_check),
+                        filter: !self.no_hash_check,
+                        message: "no_hash_check",
+                    },
+                    // Otherwise use GooseDefault if set.
+                    GooseValue {
+                        value: defaults.no_hash_check,
+                        filter: defaults.no_hash_check.is_none(),
+                        message: "no_hash_check",
+                    },
+                ])
+                .unwrap_or(false);
+        }
+
         // Configure `pdf_timeout` when PDF reports feature is enabled.
         #[cfg(feature = "pdf-reports")]
         {
@@ -2345,6 +2735,71 @@ impl GooseConfiguration {
         // Unified PDF configuration validation
         self.validate_pdf_configuration()?;
 
+        #[cfg(feature = "gaggle")]
+        self.validate_gaggle_configuration()?;
+
+        Ok(())
+    }
+
+    /// Validate Gaggle configuration.
+    #[cfg(feature = "gaggle")]
+    fn validate_gaggle_configuration(&self) -> Result<(), GooseError> {
+        if self.manager && self.worker {
+            return Err(GooseError::InvalidOption {
+                option: "`configuration.manager`".to_string(),
+                value: "true".to_string(),
+                detail: "Manager and Worker modes can not be enabled at the same time.".to_string(),
+            });
+        }
+
+        if self.manager {
+            match self.expect_workers {
+                Some(expect_workers) if expect_workers > 0 => {}
+                _ => {
+                    return Err(GooseError::InvalidOption {
+                        option: "`configuration.expect_workers`".to_string(),
+                        value: self
+                            .expect_workers
+                            .map_or_else(|| "None".to_string(), |workers| workers.to_string()),
+                        detail: "Manager mode requires `configuration.expect_workers` to be greater than 0."
+                            .to_string(),
+                    });
+                }
+            }
+        }
+
+        if self.manager_bind_host.is_empty() {
+            return Err(GooseError::InvalidOption {
+                option: "`configuration.manager_bind_host`".to_string(),
+                value: self.manager_bind_host.to_string(),
+                detail: "`configuration.manager_bind_host` can not be empty.".to_string(),
+            });
+        }
+
+        if self.manager_bind_port == 0 {
+            return Err(GooseError::InvalidOption {
+                option: "`configuration.manager_bind_port`".to_string(),
+                value: self.manager_bind_port.to_string(),
+                detail: "`configuration.manager_bind_port` must be greater than 0.".to_string(),
+            });
+        }
+
+        if self.manager_host.is_empty() {
+            return Err(GooseError::InvalidOption {
+                option: "`configuration.manager_host`".to_string(),
+                value: self.manager_host.to_string(),
+                detail: "`configuration.manager_host` can not be empty.".to_string(),
+            });
+        }
+
+        if self.manager_port == 0 {
+            return Err(GooseError::InvalidOption {
+                option: "`configuration.manager_port`".to_string(),
+                value: self.manager_port.to_string(),
+                detail: "`configuration.manager_port` must be greater than 0.".to_string(),
+            });
+        }
+
         Ok(())
     }
 
@@ -2597,5 +3052,79 @@ mod test {
         );
         assert!(goose_attack.defaults.throttle_requests == Some(throttle_requests));
         assert!(goose_attack.defaults.sticky_follow == Some(true));
+    }
+
+    #[cfg(feature = "gaggle")]
+    #[test]
+    fn set_gaggle_defaults() {
+        let goose_attack = GooseAttack::initialize_with_config(GooseConfiguration::default())
+            .unwrap()
+            .set_default(GooseDefault::Manager, true)
+            .unwrap()
+            .set_default(GooseDefault::ExpectWorkers, 2)
+            .unwrap()
+            .set_default(GooseDefault::ManagerBindHost, "127.0.0.1")
+            .unwrap()
+            .set_default(GooseDefault::ManagerBindPort, 5116)
+            .unwrap()
+            .set_default(GooseDefault::ManagerHost, "10.0.0.1")
+            .unwrap()
+            .set_default(GooseDefault::ManagerPort, 5117)
+            .unwrap()
+            .set_default(GooseDefault::NoHashCheck, true)
+            .unwrap();
+
+        assert_eq!(goose_attack.defaults.manager, Some(true));
+        assert_eq!(goose_attack.defaults.expect_workers, Some(2));
+        assert_eq!(
+            goose_attack.defaults.manager_bind_host,
+            Some("127.0.0.1".to_string())
+        );
+        assert_eq!(goose_attack.defaults.manager_bind_port, Some(5116));
+        assert_eq!(
+            goose_attack.defaults.manager_host,
+            Some("10.0.0.1".to_string())
+        );
+        assert_eq!(goose_attack.defaults.manager_port, Some(5117));
+        assert_eq!(goose_attack.defaults.no_hash_check, Some(true));
+    }
+
+    #[cfg(feature = "gaggle")]
+    #[test]
+    fn configure_gaggle_built_in_defaults() {
+        let defaults = GooseDefaults::default();
+        let mut configuration =
+            GooseConfiguration::parse_args_default(&["--manager", "--expect-workers", "2"])
+                .expect("failed to parse options and generate a configuration");
+
+        configuration.configure(&defaults);
+
+        assert!(configuration.manager);
+        assert!(!configuration.worker);
+        assert_eq!(configuration.expect_workers, Some(2));
+        assert_eq!(configuration.manager_bind_host, "0.0.0.0");
+        assert_eq!(configuration.manager_bind_port, 5115);
+        assert_eq!(configuration.manager_host, "127.0.0.1");
+        assert_eq!(configuration.manager_port, 5115);
+        assert!(!configuration.no_hash_check);
+        configuration.validate().unwrap();
+    }
+
+    #[cfg(feature = "gaggle")]
+    #[test]
+    fn validate_gaggle_manager_requires_workers() {
+        let defaults = GooseDefaults::default();
+        let mut configuration = GooseConfiguration::parse_args_default(&["--manager"])
+            .expect("failed to parse options and generate a configuration");
+
+        configuration.configure(&defaults);
+
+        let error = configuration.validate().unwrap_err();
+        match error {
+            GooseError::InvalidOption { option, .. } => {
+                assert_eq!(option, "`configuration.expect_workers`");
+            }
+            unexpected => panic!("unexpected error: {:?}", unexpected),
+        }
     }
 }
