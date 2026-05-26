@@ -402,6 +402,9 @@ struct GooseAttackRunState {
     /// Shared registry of atomic request counters, keyed by `"METHOD path"`.
     /// User threads increment these directly; the parent reads them at report time.
     request_counter_registry: GooseRequestCounterRegistry,
+    /// Optional Gaggle manager, if enabled.
+    #[cfg(feature = "gaggle")]
+    gaggle_manager: Option<gaggle::Manager>,
 }
 
 /// Global internal state for the load test.
@@ -1113,31 +1116,54 @@ impl GooseAttack {
             self.configuration.manager_host, self.configuration.manager_port
         );
         let (fanout_tx, fanout_rx) = flume::unbounded::<GooseMetric>();
-        let (manager_metrics_tx, manager_metrics_rx) = tokio::sync::mpsc::channel(1024);
+        // Buffer up to 10,000 metrics locally if the connection to the manager is lost.
+        let (manager_metrics_tx, manager_metrics_rx) = tokio::sync::mpsc::channel(10_000);
 
         tokio::spawn(async move {
             while let Ok(metric) = fanout_rx.recv_async().await {
                 let _ = local_metrics_tx.send(metric.clone());
-                if manager_metrics_tx
+                // We don't break on error here, allowing metrics to buffer in manager_metrics_tx
+                // even if the connection task is temporarily down. If manager_metrics_tx
+                // is full, this task will block, and fanout_rx (flume::unbounded) will
+                // continue to buffer metrics.
+                let _ = manager_metrics_tx
                     .send(gaggle::pb::WorkerMetric::from(metric))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
+                    .await;
             }
         });
 
         tokio::spawn(async move {
-            match gaggle::pb::gaggle_client::GaggleClient::connect(manager_endpoint.clone()).await {
-                Ok(mut client) => {
-                    let stream = tokio_stream::wrappers::ReceiverStream::new(manager_metrics_rx);
-                    if let Err(error) = client.stream_metrics(stream).await {
-                        info!("failed to stream Gaggle metrics to {manager_endpoint}: {error}");
+            let manager_metrics_rx = Arc::new(tokio::sync::Mutex::new(manager_metrics_rx));
+            let mut backoff = Duration::from_secs(1);
+
+            loop {
+                match gaggle::pb::gaggle_client::GaggleClient::connect(manager_endpoint.clone()).await
+                {
+                    Ok(mut client) => {
+                        backoff = Duration::from_secs(1);
+                        info!("connected to Gaggle manager at {manager_endpoint}");
+
+                        // Create a stream that pulls from the shared receiver.
+                        let rx_clone = manager_metrics_rx.clone();
+                        let stream = futures::stream::unfold(rx_clone, |rx| async move {
+                            let m = {
+                                let mut rx_lock = rx.lock().await;
+                                rx_lock.recv().await
+                            };
+                            m.map(|m| (m, rx))
+                        });
+
+                        if let Err(error) = client.stream_metrics(stream).await {
+                            info!("Gaggle metrics stream to {manager_endpoint} failed: {error}");
+                        }
                     }
-                }
-                Err(error) => {
-                    info!("failed to connect Gaggle metrics stream to {manager_endpoint}: {error}");
+                    Err(error) => {
+                        info!(
+                            "failed to connect to Gaggle manager at {manager_endpoint}: {error}"
+                        );
+                        tokio::time::sleep(backoff).await;
+                        backoff = std::cmp::min(backoff * 2, Duration::from_secs(30));
+                    }
                 }
             }
         });
@@ -1157,7 +1183,42 @@ impl GooseAttack {
             self.effective_worker_configuration(),
             std::mem::take(&mut self.metrics),
         );
-        let manager_metrics = manager.clone();
+        let manager_clone = manager.clone();
+
+        let (all_threads_metrics_tx, _) = flume::unbounded();
+        let (metrics_cmd_tx, _) = flume::unbounded();
+        let (shutdown_tx, shutdown_rx) = flume::unbounded();
+
+        let mut goose_attack_run_state = GooseAttackRunState {
+            adjust_user_timer: std::time::Instant::now(),
+            adjust_user_in_ms: 0,
+            active_users: 0,
+            completed_users: 0,
+            drift_timer: tokio::time::Instant::now(),
+            all_threads_metrics_tx,
+            metrics_cmd_tx,
+            metrics_processor_handle: None,
+            all_threads_shutdown_tx: shutdown_tx,
+            shutdown_rx,
+            logger_handle: None,
+            all_threads_logger_tx: Some(flume::unbounded().0),
+            throttle_threads_tx: None,
+            parent_to_throttle_tx: None,
+            controller_channel_rx: None,
+            metrics_header_displayed: false,
+            idle_status_displayed: false,
+            users: Vec::new(),
+            user_channels: Vec::new(),
+            running_metrics_timer: std::time::Instant::now(),
+            all_users_spawned: false,
+            users_shutdown: HashSet::new(),
+            shutdown_after_stop: false,
+            canceling: false,
+            request_counter_registry: GooseRequestCounterRegistry::default(),
+            gaggle_manager: Some(manager.clone()),
+        };
+
+        goose_attack_run_state.controller_channel_rx = self.setup_controllers().await;
 
         info!(
             "Gaggle manager listening on {}:{} and waiting for {} worker(s)",
@@ -1165,26 +1226,41 @@ impl GooseAttack {
             self.configuration.manager_bind_port,
             expect_workers
         );
-        gaggle::serve_manager_with_timeout(
-            manager,
-            &self.configuration.manager_bind_host,
-            self.configuration.manager_bind_port,
-            Duration::from_secs(
-                self.configuration
-                    .gaggle_timeout
-                    .unwrap_or(config::DEFAULT_GAGGLE_TIMEOUT_SECONDS) as u64,
-            ),
-        )
-        .await
-        .map_err(|error| GooseError::InvalidOption {
-            option: "--manager-bind-host/--manager-bind-port".to_string(),
-            value: format!(
-                "{}:{}",
-                self.configuration.manager_bind_host, self.configuration.manager_bind_port
-            ),
-            detail: error.to_string(),
-        })?;
-        self.metrics = manager_metrics.take_metrics().await;
+
+        let bind_host = self.configuration.manager_bind_host.clone();
+        let bind_port = self.configuration.manager_bind_port;
+        let timeout = Duration::from_secs(
+            self.configuration
+                .gaggle_timeout
+                .unwrap_or(config::DEFAULT_GAGGLE_TIMEOUT_SECONDS) as u64,
+        );
+
+        let mut server = Box::pin(gaggle::serve_manager_with_timeout(
+            manager_clone,
+            &bind_host,
+            bind_port,
+            timeout,
+        ));
+
+        loop {
+            tokio::select! {
+                result = &mut server => {
+                    result.map_err(|error| GooseError::InvalidOption {
+                        option: "--manager-bind-host/--manager-bind-port".to_string(),
+                        value: format!(
+                            "{}:{}",
+                            self.configuration.manager_bind_host, self.configuration.manager_bind_port
+                        ),
+                        detail: error.to_string(),
+                    })?;
+                    break;
+                }
+                _ = self.handle_controller_requests(&mut goose_attack_run_state) => (),
+                _ = tokio::time::sleep(Duration::from_millis(100)) => (),
+            }
+        }
+
+        self.metrics = manager.take_metrics().await;
         info!("all Gaggle workers registered");
 
         Ok(self.metrics)
@@ -1222,8 +1298,7 @@ impl GooseAttack {
         );
         self.apply_effective_worker_configuration(&registration.config);
 
-        use tokio_stream::StreamExt;
-        while let Some(command) = registration.commands.next().await {
+        while let Some(command) = tokio_stream::StreamExt::next(&mut registration.commands).await {
             let command = command.map_err(|error| GooseError::InvalidOption {
                 option: "--manager-host/--manager-port".to_string(),
                 value: manager_endpoint.clone(),
@@ -1781,6 +1856,8 @@ impl GooseAttack {
             shutdown_after_stop: !self.configuration.no_autostart,
             canceling: false,
             request_counter_registry,
+            #[cfg(feature = "gaggle")]
+            gaggle_manager: None,
         };
 
         // Catch ctrl-c to allow clean shutdown to display metrics.

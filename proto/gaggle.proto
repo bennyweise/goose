@@ -6,6 +6,12 @@ service Gaggle {
   rpc RegisterWorker(RegisterWorkerRequest) returns (stream ManagerCommand);
   rpc StreamMetrics(stream WorkerMetric) returns (StreamMetricsResponse);
   rpc SendStatus(WorkerStatus) returns (Empty);
+  rpc GetGaggleStatus(Empty) returns (GaggleStatusResponse);
+}
+
+message GaggleStatusResponse {
+  string stage = 1;
+  repeated WorkerStatus workers = 2;
 }
 
 message RegisterWorkerRequest {

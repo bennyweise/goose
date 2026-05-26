@@ -739,6 +739,12 @@ async fn run_standalone_test(test_type: TestType) {
                         }
                     }
                 }
+                ControllerCommand::Gaggle => {
+                    // This command is only supported when Gaggle is enabled and we're a manager.
+                    // For this test, we just confirm it returns an error or is unrecognized.
+                    assert!(response.contains("Gaggle") || response.starts_with("unrecognized command"));
+                    test_state = update_state(Some(test_state), &test_type).await;
+                }
             }
             // Flush the buffer.
             test_state.buf = [0; 2048];

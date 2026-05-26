@@ -9,6 +9,9 @@ use crate::test_plan::{TestPlan, TestPlanHistory, TestPlanStepAction};
 use crate::util;
 use crate::{AttackPhase, GooseAttack, GooseAttackRunState, GooseError};
 
+#[cfg(feature = "gaggle")]
+use crate::gaggle::pb::gaggle_server::Gaggle;
+
 use async_trait::async_trait;
 use futures::{SinkExt, StreamExt};
 use regex::{Regex, RegexSet};
@@ -212,6 +215,16 @@ pub enum ControllerCommand {
     ///
     /// This command can be run at any time.
     MetricsJson,
+    /// Display the current Gaggle cluster status.
+    ///
+    /// # Example
+    /// Returns the current Gaggle cluster status.
+    /// ```notest
+    /// gaggle
+    /// ```
+    ///
+    /// This command can only be run on the Gaggle Manager.
+    Gaggle,
 }
 
 /// Defines details around identifying and processing ControllerCommands.
@@ -337,6 +350,37 @@ impl ControllerCommand {
                     }),
                 }
             }
+            ControllerCommand::Gaggle => ControllerCommandDetails {
+                help: ControllerHelp {
+                    name: "gaggle",
+                    description: "display Gaggle cluster status\n",
+                },
+                regex: r"(?i)^gaggle$",
+                process_response: Box::new(|response| {
+                    #[cfg(feature = "gaggle")]
+                    if let ControllerResponseMessage::Gaggle(status) = response {
+                        let mut output = format!("Gaggle stage: {}\n", status.stage);
+                        for worker in &status.workers {
+                            output.push_str(&format!(
+                                " - {}: phase={}, users={}/{}/{}\n",
+                                worker.worker_id,
+                                worker.phase,
+                                worker.active_users,
+                                worker.total_users,
+                                worker.completed_users,
+                            ));
+                        }
+                        Ok(output)
+                    } else {
+                        Err("error loading Gaggle status".to_string())
+                    }
+                    #[cfg(not(feature = "gaggle"))]
+                    {
+                        let _ = response;
+                        Err("Gaggle is not enabled".to_string())
+                    }
+                }),
+            },
             ControllerCommand::RunTime => ControllerCommandDetails {
                 help: ControllerHelp {
                     name: "runtime TIME",
@@ -665,6 +709,53 @@ impl GooseAttack {
 
                             // Give the controller thread time to send the response.
                             tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                        ControllerCommand::Gaggle => {
+                            #[cfg(feature = "gaggle")]
+                            {
+                                if self.attack_mode == crate::AttackMode::Manager {
+                                    if let Some(manager) = &goose_attack_run_state.gaggle_manager {
+                                        let manager = manager.clone();
+                                        let (respond_tx, respond_rx) = tokio::sync::oneshot::channel();
+                                        tokio::spawn(async move {
+                                            let response = manager.get_gaggle_status(tonic::Request::new(crate::gaggle::pb::Empty {})).await;
+                                            if let Ok(response) = response {
+                                                let _ = respond_tx.send(response.into_inner());
+                                            }
+                                        });
+                                        let status = respond_rx.await.ok();
+                                        if let Some(status) = status {
+                                            self.reply_to_controller(
+                                                message,
+                                                ControllerResponseMessage::Gaggle(Box::new(status)),
+                                            );
+                                        } else {
+                                            self.reply_to_controller(
+                                                message,
+                                                ControllerResponseMessage::Bool(false),
+                                            );
+                                        }
+                                    } else {
+                                        self.reply_to_controller(
+                                            message,
+                                            ControllerResponseMessage::Bool(false),
+                                        );
+                                    }
+                                } else {
+                                    self.reply_to_controller(
+                                        message,
+                                        ControllerResponseMessage::Bool(false),
+                                    );
+                                }
+                            }
+                            #[cfg(not(feature = "gaggle"))]
+                            {
+                                let _ = goose_attack_run_state;
+                                self.reply_to_controller(
+                                    message,
+                                    ControllerResponseMessage::Bool(false),
+                                );
+                            }
                         }
                         ControllerCommand::Host => {
                             if self.attack_phase == AttackPhase::Idle {
@@ -1267,6 +1358,9 @@ pub(crate) enum ControllerResponseMessage {
     Config(Box<GooseConfiguration>),
     /// A response containing current load test metrics.
     Metrics(Box<GooseMetrics>),
+    /// A response containing the Gaggle cluster status.
+    #[cfg(feature = "gaggle")]
+    Gaggle(Box<crate::gaggle::pb::GaggleStatusResponse>),
 }
 
 /// The request that's passed from the controller to the parent thread.
