@@ -296,6 +296,10 @@ pub enum AttackMode {
     Undefined,
     /// A single standalone process performing a load test.
     StandAlone,
+    /// A Gaggle Manager process coordinating Worker processes.
+    Manager,
+    /// A Gaggle Worker process controlled by a Manager process.
+    Worker,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1023,6 +1027,359 @@ impl GooseAttack {
         }
     }
 
+    #[cfg(feature = "gaggle")]
+    fn effective_worker_configuration(&self) -> gaggle::EffectiveWorkerConfiguration {
+        gaggle::EffectiveWorkerConfiguration {
+            worker_index: 0,
+            worker_count: 0,
+            users: self.test_plan.total_users() as u64,
+            host: self.configuration.host.clone(),
+            run_time: self.configuration.run_time.clone(),
+            increase_time: self.configuration.increase_time.clone(),
+            increase_rate: self.configuration.increase_rate.clone().unwrap_or_default(),
+            decrease_time: self.configuration.decrease_time.clone(),
+            decrease_rate: self.configuration.decrease_rate.clone().unwrap_or_default(),
+            no_metrics: self.configuration.no_metrics,
+            no_transaction_metrics: self.configuration.no_transaction_metrics,
+            no_scenario_metrics: self.configuration.no_scenario_metrics,
+            no_reset_metrics: self.configuration.no_reset_metrics,
+            no_status_codes: self.configuration.no_status_codes,
+            iterations: self.configuration.iterations as u64,
+        }
+    }
+
+    #[cfg(feature = "gaggle")]
+    fn apply_effective_worker_configuration(
+        &mut self,
+        config: &gaggle::EffectiveWorkerConfiguration,
+    ) {
+        self.configuration.users = Some(config.users as usize);
+        self.configuration.host = config.host.clone();
+        self.configuration.run_time = config.run_time.clone();
+        self.configuration.increase_time = config.increase_time.clone();
+        self.configuration.increase_rate = if config.increase_rate.is_empty() {
+            None
+        } else {
+            Some(config.increase_rate.clone())
+        };
+        self.configuration.decrease_time = config.decrease_time.clone();
+        self.configuration.decrease_rate = if config.decrease_rate.is_empty() {
+            None
+        } else {
+            Some(config.decrease_rate.clone())
+        };
+        self.configuration.no_metrics = config.no_metrics;
+        self.configuration.no_transaction_metrics = config.no_transaction_metrics;
+        self.configuration.no_scenario_metrics = config.no_scenario_metrics;
+        self.configuration.no_reset_metrics = config.no_reset_metrics;
+        self.configuration.no_status_codes = config.no_status_codes;
+        self.configuration.iterations = config.iterations as usize;
+    }
+
+    #[cfg(feature = "gaggle")]
+    fn aggregate_gaggle_worker_metrics(&mut self, worker_metrics: Vec<GooseMetric>) {
+        self.metrics.total_users = self.test_plan.total_users();
+        self.metrics.maximum_users = self.test_plan.total_users();
+
+        if !self.configuration.no_metrics {
+            self.metrics.requests = HashMap::new();
+        }
+        if !self.configuration.no_metrics && !self.configuration.no_transaction_metrics {
+            self.metrics
+                .initialize_transaction_metrics(
+                    &self.scenarios,
+                    &self.configuration,
+                    &self.defaults,
+                )
+                .expect("manager transaction metrics should initialize");
+        }
+        if !self.configuration.no_metrics && !self.configuration.no_scenario_metrics {
+            self.metrics
+                .initialize_scenario_metrics(&self.scenarios, &self.configuration);
+        }
+
+        for metric in worker_metrics {
+            match metric {
+                GooseMetric::Request(request) => {
+                    if !self.configuration.no_metrics {
+                        let method_label = request.raw.method_label();
+                        let key = format!("{} {}", method_label, request.name);
+                        let aggregate = self.metrics.requests.entry(key).or_insert_with(|| {
+                            crate::metrics::GooseRequestMetricAggregate::new(
+                                &request.name,
+                                request.raw.method,
+                                self.metrics.hash,
+                                &request.raw.custom_method,
+                            )
+                        });
+                        if !request.update {
+                            aggregate.record_time(request.response_time, false);
+                            if !self.configuration.no_status_codes {
+                                aggregate.set_status_code(request.status_code);
+                                aggregate.record_status_code_time(
+                                    request.status_code,
+                                    request.response_time,
+                                );
+                            }
+                        }
+                        if request.success {
+                            aggregate.success_count += 1;
+                        } else {
+                            aggregate.fail_count += 1;
+                        }
+                    }
+                }
+                GooseMetric::Transaction(transaction) => {
+                    if !self.configuration.no_metrics && !self.configuration.no_transaction_metrics
+                    {
+                        if let Some(aggregate) = self
+                            .metrics
+                            .transactions
+                            .get_mut(transaction.scenario_index)
+                            .and_then(|transactions| {
+                                transactions.get_mut(transaction.transaction_index)
+                            })
+                        {
+                            aggregate.set_time(transaction.run_time, transaction.success);
+                        }
+                    }
+                }
+                GooseMetric::Scenario(scenario) => {
+                    if !self.configuration.no_metrics && !self.configuration.no_scenario_metrics {
+                        if let Some(aggregate) = self.metrics.scenarios.get_mut(scenario.index) {
+                            aggregate.update(scenario.run_time, scenario.user);
+                        }
+                    }
+                }
+                GooseMetric::All {
+                    request,
+                    transaction,
+                    scenario,
+                } => {
+                    if !self.configuration.no_metrics {
+                        let method_label = request.raw.method_label();
+                        let key = format!("{} {}", method_label, request.name);
+                        let aggregate = self.metrics.requests.entry(key).or_insert_with(|| {
+                            crate::metrics::GooseRequestMetricAggregate::new(
+                                &request.name,
+                                request.raw.method,
+                                self.metrics.hash,
+                                &request.raw.custom_method,
+                            )
+                        });
+                        if !request.update {
+                            aggregate.record_time(request.response_time, false);
+                            if !self.configuration.no_status_codes {
+                                aggregate.set_status_code(request.status_code);
+                                aggregate.record_status_code_time(
+                                    request.status_code,
+                                    request.response_time,
+                                );
+                            }
+                        }
+                        if request.success {
+                            aggregate.success_count += 1;
+                        } else {
+                            aggregate.fail_count += 1;
+                        }
+                    }
+                    if !self.configuration.no_metrics && !self.configuration.no_transaction_metrics
+                    {
+                        if let Some(aggregate) = self
+                            .metrics
+                            .transactions
+                            .get_mut(transaction.scenario_index)
+                            .and_then(|transactions| {
+                                transactions.get_mut(transaction.transaction_index)
+                            })
+                        {
+                            aggregate.set_time(transaction.run_time, transaction.success);
+                        }
+                    }
+                    if !self.configuration.no_metrics && !self.configuration.no_scenario_metrics {
+                        if let Some(aggregate) = self.metrics.scenarios.get_mut(scenario.index) {
+                            aggregate.update(scenario.run_time, scenario.user);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "gaggle")]
+    fn setup_gaggle_metric_forwarding(
+        &self,
+        local_metrics_tx: flume::Sender<GooseMetric>,
+    ) -> flume::Sender<GooseMetric> {
+        if self.attack_mode != AttackMode::Worker {
+            return local_metrics_tx;
+        }
+
+        let manager_endpoint = format!(
+            "http://{}:{}",
+            self.configuration.manager_host, self.configuration.manager_port
+        );
+        let (fanout_tx, fanout_rx) = flume::unbounded::<GooseMetric>();
+        let (manager_metrics_tx, manager_metrics_rx) = tokio::sync::mpsc::channel(1024);
+
+        tokio::spawn(async move {
+            while let Ok(metric) = fanout_rx.recv_async().await {
+                let _ = local_metrics_tx.send(metric.clone());
+                if manager_metrics_tx
+                    .send(gaggle::pb::WorkerMetric::from(metric))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        tokio::spawn(async move {
+            match gaggle::pb::gaggle_client::GaggleClient::connect(manager_endpoint.clone()).await {
+                Ok(mut client) => {
+                    let stream = tokio_stream::wrappers::ReceiverStream::new(manager_metrics_rx);
+                    if let Err(error) = client.stream_metrics(stream).await {
+                        info!("failed to stream Gaggle metrics to {manager_endpoint}: {error}");
+                    }
+                }
+                Err(error) => {
+                    info!("failed to connect Gaggle metrics stream to {manager_endpoint}: {error}");
+                }
+            }
+        });
+
+        fanout_tx
+    }
+
+    #[cfg(feature = "gaggle")]
+    async fn execute_gaggle_manager(mut self) -> Result<GooseMetrics, GooseError> {
+        self.attack_mode = AttackMode::Manager;
+        let expect_workers = self.configuration.expect_workers.unwrap_or_default();
+        let manager = gaggle::Manager::new(
+            expect_workers,
+            self.metrics.hash,
+            self.configuration.no_hash_check,
+            self.effective_worker_configuration(),
+        );
+        let manager_metrics = manager.clone();
+
+        info!(
+            "Gaggle manager listening on {}:{} and waiting for {} worker(s)",
+            self.configuration.manager_bind_host,
+            self.configuration.manager_bind_port,
+            expect_workers
+        );
+        gaggle::serve_manager_until_registered(
+            manager,
+            &self.configuration.manager_bind_host,
+            self.configuration.manager_bind_port,
+        )
+        .await
+        .map_err(|error| GooseError::InvalidOption {
+            option: "--manager-bind-host/--manager-bind-port".to_string(),
+            value: format!(
+                "{}:{}",
+                self.configuration.manager_bind_host, self.configuration.manager_bind_port
+            ),
+            detail: error.to_string(),
+        })?;
+        self.aggregate_gaggle_worker_metrics(manager_metrics.take_metrics().await);
+        info!("all Gaggle workers registered");
+
+        Ok(self.metrics)
+    }
+
+    #[cfg(feature = "gaggle")]
+    async fn execute_gaggle_worker(mut self) -> Result<GooseMetrics, GooseError> {
+        self.attack_mode = AttackMode::Worker;
+        let worker_id = format!(
+            "{}-{}",
+            std::process::id(),
+            WORKER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let manager_endpoint = format!(
+            "http://{}:{}",
+            self.configuration.manager_host, self.configuration.manager_port
+        );
+
+        info!("Gaggle worker connecting to {manager_endpoint}");
+        let mut registration = gaggle::register_worker_with_manager(
+            manager_endpoint.clone(),
+            worker_id.clone(),
+            self.metrics.hash,
+        )
+        .await
+        .map_err(|error| GooseError::InvalidOption {
+            option: "--manager-host/--manager-port".to_string(),
+            value: manager_endpoint.clone(),
+            detail: error.to_string(),
+        })?;
+        info!(
+            "Gaggle worker registered as {}/{}",
+            registration.config.worker_index + 1,
+            registration.config.worker_count
+        );
+        self.apply_effective_worker_configuration(&registration.config);
+
+        use tokio_stream::StreamExt;
+        while let Some(command) = registration.commands.next().await {
+            let command = command.map_err(|error| GooseError::InvalidOption {
+                option: "--manager-host/--manager-port".to_string(),
+                value: manager_endpoint.clone(),
+                detail: format!("Gaggle manager command stream failed: {error}"),
+            })?;
+
+            match gaggle::pb::manager_command::Command::try_from(command.command).map_err(|_| {
+                GooseError::InvalidOption {
+                    option: "Gaggle manager command".to_string(),
+                    value: command.command.to_string(),
+                    detail: "Gaggle manager sent an unknown command.".to_string(),
+                }
+            })? {
+                gaggle::pb::manager_command::Command::Prepare => {
+                    return Err(GooseError::InvalidOption {
+                        option: "Gaggle manager command".to_string(),
+                        value: "PREPARE".to_string(),
+                        detail: "Gaggle manager sent a duplicate prepare command.".to_string(),
+                    });
+                }
+                gaggle::pb::manager_command::Command::Run => {
+                    info!("Gaggle worker received run command");
+                    self.test_plan = TestPlan::build(&self.configuration);
+                    self.prepare_load_test()?;
+                    let load_test_hash = self.metrics.hash;
+                    self = self.start_attack().await?;
+                    self.metrics.hash = load_test_hash;
+                    gaggle::send_worker_status_to_manager(
+                        manager_endpoint.clone(),
+                        worker_id.clone(),
+                        "completed".to_string(),
+                        0,
+                        self.metrics.total_users as u64,
+                        self.metrics.total_users as u64,
+                        String::new(),
+                    )
+                    .await
+                    .map_err(|error| GooseError::InvalidOption {
+                        option: "--manager-host/--manager-port".to_string(),
+                        value: manager_endpoint.clone(),
+                        detail: format!("failed to send Gaggle worker status: {error}"),
+                    })?;
+                }
+                gaggle::pb::manager_command::Command::Stop => {
+                    debug!("Gaggle worker received stop command before run loop is wired");
+                }
+                gaggle::pb::manager_command::Command::Shutdown => {
+                    info!("Gaggle worker received shutdown command");
+                    break;
+                }
+            }
+        }
+
+        Ok(self.metrics)
+    }
+
     /// Execute the [`GooseAttack`](./struct.GooseAttack.html) load test.
     ///
     /// # Example
@@ -1118,7 +1475,23 @@ impl GooseAttack {
         // Build TestPlan.
         self.test_plan = TestPlan::build(&self.configuration);
 
-        // With a validated GooseConfiguration, enter a run mode.
+        // Calculate a unique hash for the current load test before mode-specific setup.
+        let mut s = DefaultHasher::new();
+        self.scenarios.hash(&mut s);
+        self.metrics.hash = s.finish();
+        debug!("hash: {}", self.metrics.hash);
+
+        #[cfg(feature = "gaggle")]
+        {
+            if self.configuration.manager {
+                return self.execute_gaggle_manager().await;
+            }
+            if self.configuration.worker {
+                return self.execute_gaggle_worker().await;
+            }
+        }
+
+        // With a validated GooseConfiguration, enter stand-alone mode.
         self.attack_mode = AttackMode::StandAlone;
 
         // When --no-autostart is set, defer prepare_load_test() until the Controller
@@ -1138,12 +1511,6 @@ impl GooseAttack {
             }
             self.prepare_load_test()?;
         }
-
-        // Calculate a unique hash for the current load test.
-        let mut s = DefaultHasher::new();
-        self.scenarios.hash(&mut s);
-        self.metrics.hash = s.finish();
-        debug!("hash: {}", self.metrics.hash);
 
         self = self.start_attack().await?;
 
@@ -2008,6 +2375,8 @@ impl GooseAttack {
             flume::Sender<GooseMetric>,
             flume::Receiver<GooseMetric>,
         ) = flume::unbounded();
+        #[cfg(feature = "gaggle")]
+        let all_threads_metrics_tx = self.setup_gaggle_metric_forwarding(all_threads_metrics_tx);
         goose_attack_run_state.all_threads_metrics_tx = all_threads_metrics_tx;
         let (metrics_cmd_tx, metrics_cmd_rx) = flume::unbounded();
         let processor = MetricsProcessor::new(
@@ -2451,6 +2820,12 @@ fn schedule_unsequenced_transactions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "gaggle")]
+    use crate::goose::TransactionResult;
+    #[cfg(feature = "gaggle")]
+    use gumdrop::Options;
+    #[cfg(feature = "gaggle")]
+    use httpmock::{Method::GET, MockServer};
 
     #[tokio::test]
     async fn test_killswitch_functions() {
@@ -2525,5 +2900,88 @@ mod tests {
         assert!(wildcard_match("put1024bytes", "put1024bytes"));
         assert!(!wildcard_match("put1024bytes", "getput1024bytes"));
         assert!(!wildcard_match("put1024bytes", "put1024bytesextra"));
+    }
+
+    #[cfg(feature = "gaggle")]
+    async fn gaggle_noop(user: &mut GooseUser) -> TransactionResult {
+        let _goose = user.get("/").await?;
+
+        Ok(())
+    }
+
+    #[cfg(feature = "gaggle")]
+    fn gaggle_attack(configuration: GooseConfiguration) -> GooseAttack {
+        GooseAttack::initialize_with_config(configuration)
+            .expect("gaggle test should initialize")
+            .register_scenario(
+                scenario!("GaggleExecute").register_transaction(transaction!(gaggle_noop)),
+            )
+    }
+
+    #[cfg(feature = "gaggle")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn gaggle_execute_wires_manager_and_worker_registration() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("test should reserve an ephemeral port");
+        let port = listener
+            .local_addr()
+            .expect("test listener should have an address")
+            .port()
+            .to_string();
+        drop(listener);
+        let server = MockServer::start();
+        let _mock = server.mock(|when, then| {
+            when.method(GET).path("/");
+            then.status(200).body("ok");
+        });
+        let server_url = server.base_url();
+
+        let manager_configuration = GooseConfiguration::parse_args_default(&[
+            "--manager",
+            "--expect-workers",
+            "1",
+            "--manager-bind-host",
+            "127.0.0.1",
+            "--manager-bind-port",
+            &port,
+            "--host",
+            &server_url,
+            "--users",
+            "1",
+            "--iterations",
+            "1",
+            "--quiet",
+        ])
+        .expect("manager configuration should parse");
+        let worker_configuration = GooseConfiguration::parse_args_default(&[
+            "--worker",
+            "--manager-host",
+            "127.0.0.1",
+            "--manager-port",
+            &port,
+            "--quiet",
+        ])
+        .expect("worker configuration should parse");
+
+        let manager = tokio::spawn(gaggle_attack(manager_configuration).execute());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let worker_metrics = gaggle_attack(worker_configuration)
+            .execute()
+            .await
+            .expect("worker should register with manager through execute");
+        let manager_metrics = manager
+            .await
+            .expect("manager task should not panic")
+            .expect("manager should complete after worker registration");
+
+        assert_eq!(manager_metrics.hash, worker_metrics.hash);
+        assert_eq!(manager_metrics.total_users, 1);
+        assert_eq!(manager_metrics.maximum_users, 1);
+        assert_eq!(manager_metrics.requests["GET /"].success_count, 1);
+        assert_eq!(manager_metrics.transactions[0][0].counter, 1);
+        assert_eq!(manager_metrics.scenarios[0].counter, 1);
+        assert_eq!(worker_metrics.total_users, 1);
+        assert_eq!(worker_metrics.maximum_users, 1);
     }
 }

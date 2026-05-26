@@ -42,6 +42,7 @@ message EffectiveWorkerConfig {
   bool no_scenario_metrics = 12;
   bool no_reset_metrics = 13;
   bool no_status_codes = 14;
+  uint64 iterations = 15;
 }
 
 message WorkerMetric {
@@ -131,6 +132,8 @@ message WorkerStatus {
   string last_error = 6;
 }
 
-message StreamMetricsResponse {}
+message StreamMetricsResponse {
+  uint64 accepted_metrics = 1;
+}
 
 message Empty {}

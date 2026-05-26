@@ -63,7 +63,7 @@ default = ["cookies"]
 rustls-tls = ["tokio-tungstenite/rustls"]
 # Cookie support - can be completely disabled by compiling with --no-default-features for maximum performance
 cookies = ["reqwest/cookies"]
-gaggle = ["prost", "tokio-stream", "tonic"]
+gaggle = ["prost", "tokio-stream", "tokio-stream/net", "tonic"]
 pdf-reports = ["headless_chrome", "urlencoding"]
 
 [build-dependencies]
