@@ -38,6 +38,7 @@ fn manager(expect_workers: usize, no_hash_check: bool) -> Manager {
         LOAD_TEST_HASH,
         no_hash_check,
         effective_config(),
+        GooseMetrics::default(),
     )
 }
 
@@ -360,7 +361,7 @@ async fn gaggle_worker_registration_surfaces_too_many_workers() {
 #[tokio::test]
 async fn gaggle_worker_streams_metrics_to_real_manager() {
     let (endpoint, manager) = spawn_shared_manager_server(manager(1, false)).await;
-    let metrics = vec![GooseMetric::Scenario(scenario_metric())];
+    let metrics = vec![GooseMetric::Request(Box::new(request_metric()))];
 
     let accepted_metrics = stream_worker_metrics_to_manager(endpoint, metrics)
         .await
@@ -368,6 +369,11 @@ async fn gaggle_worker_streams_metrics_to_real_manager() {
 
     assert_eq!(accepted_metrics, 1);
     assert_eq!(manager.accepted_metrics_count(), 1);
+    assert_eq!(manager.retained_worker_metrics_count(), 0);
+    assert_eq!(
+        manager.take_metrics().await.requests["POST request-name"].fail_count,
+        1
+    );
 }
 
 #[tokio::test]

@@ -1407,6 +1407,117 @@ pub struct GooseMetrics {
     pub(crate) display_metrics: bool,
 }
 impl GooseMetrics {
+    /// Aggregate a raw Worker metric into Manager metrics during a Gaggle run.
+    #[cfg(feature = "gaggle")]
+    pub(crate) fn aggregate_gaggle_worker_metric(
+        &mut self,
+        metric: GooseMetric,
+        no_metrics: bool,
+        no_transaction_metrics: bool,
+        no_scenario_metrics: bool,
+        no_status_codes: bool,
+    ) {
+        match metric {
+            GooseMetric::Request(request) => {
+                self.aggregate_gaggle_request_metric(*request, no_metrics, no_status_codes);
+            }
+            GooseMetric::Transaction(transaction) => {
+                self.aggregate_gaggle_transaction_metric(
+                    transaction,
+                    no_metrics,
+                    no_transaction_metrics,
+                );
+            }
+            GooseMetric::Scenario(scenario) => {
+                self.aggregate_gaggle_scenario_metric(scenario, no_metrics, no_scenario_metrics);
+            }
+            GooseMetric::All {
+                request,
+                transaction,
+                scenario,
+            } => {
+                self.aggregate_gaggle_request_metric(*request, no_metrics, no_status_codes);
+                self.aggregate_gaggle_transaction_metric(
+                    transaction,
+                    no_metrics,
+                    no_transaction_metrics,
+                );
+                self.aggregate_gaggle_scenario_metric(scenario, no_metrics, no_scenario_metrics);
+            }
+        }
+    }
+
+    #[cfg(feature = "gaggle")]
+    fn aggregate_gaggle_request_metric(
+        &mut self,
+        request: GooseRequestMetric,
+        no_metrics: bool,
+        no_status_codes: bool,
+    ) {
+        if no_metrics {
+            return;
+        }
+
+        let method_label = request.raw.method_label();
+        let key = format!("{} {}", method_label, request.name);
+        let aggregate = self.requests.entry(key).or_insert_with(|| {
+            GooseRequestMetricAggregate::new(
+                &request.name,
+                request.raw.method,
+                self.hash,
+                &request.raw.custom_method,
+            )
+        });
+        if !request.update {
+            aggregate.record_time(request.response_time, false);
+            if !no_status_codes {
+                aggregate.set_status_code(request.status_code);
+                aggregate.record_status_code_time(request.status_code, request.response_time);
+            }
+        }
+        if request.success {
+            aggregate.success_count += 1;
+        } else {
+            aggregate.fail_count += 1;
+        }
+    }
+
+    #[cfg(feature = "gaggle")]
+    fn aggregate_gaggle_transaction_metric(
+        &mut self,
+        transaction: TransactionMetric,
+        no_metrics: bool,
+        no_transaction_metrics: bool,
+    ) {
+        if no_metrics || no_transaction_metrics {
+            return;
+        }
+
+        if let Some(aggregate) = self
+            .transactions
+            .get_mut(transaction.scenario_index)
+            .and_then(|transactions| transactions.get_mut(transaction.transaction_index))
+        {
+            aggregate.set_time(transaction.run_time, transaction.success);
+        }
+    }
+
+    #[cfg(feature = "gaggle")]
+    fn aggregate_gaggle_scenario_metric(
+        &mut self,
+        scenario: ScenarioMetric,
+        no_metrics: bool,
+        no_scenario_metrics: bool,
+    ) {
+        if no_metrics || no_scenario_metrics {
+            return;
+        }
+
+        if let Some(aggregate) = self.scenarios.get_mut(scenario.index) {
+            aggregate.update(scenario.run_time, scenario.user);
+        }
+    }
+
     /// Initialize the transaction_metrics vector, and determine which hosts are being
     /// load tested to display when printing metrics.
     pub(crate) fn initialize_transaction_metrics(

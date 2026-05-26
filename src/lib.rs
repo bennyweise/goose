@@ -1077,7 +1077,7 @@ impl GooseAttack {
     }
 
     #[cfg(feature = "gaggle")]
-    fn aggregate_gaggle_worker_metrics(&mut self, worker_metrics: Vec<GooseMetric>) {
+    fn initialize_gaggle_worker_metrics(&mut self) {
         self.metrics.total_users = self.test_plan.total_users();
         self.metrics.maximum_users = self.test_plan.total_users();
 
@@ -1096,113 +1096,6 @@ impl GooseAttack {
         if !self.configuration.no_metrics && !self.configuration.no_scenario_metrics {
             self.metrics
                 .initialize_scenario_metrics(&self.scenarios, &self.configuration);
-        }
-
-        for metric in worker_metrics {
-            match metric {
-                GooseMetric::Request(request) => {
-                    if !self.configuration.no_metrics {
-                        let method_label = request.raw.method_label();
-                        let key = format!("{} {}", method_label, request.name);
-                        let aggregate = self.metrics.requests.entry(key).or_insert_with(|| {
-                            crate::metrics::GooseRequestMetricAggregate::new(
-                                &request.name,
-                                request.raw.method,
-                                self.metrics.hash,
-                                &request.raw.custom_method,
-                            )
-                        });
-                        if !request.update {
-                            aggregate.record_time(request.response_time, false);
-                            if !self.configuration.no_status_codes {
-                                aggregate.set_status_code(request.status_code);
-                                aggregate.record_status_code_time(
-                                    request.status_code,
-                                    request.response_time,
-                                );
-                            }
-                        }
-                        if request.success {
-                            aggregate.success_count += 1;
-                        } else {
-                            aggregate.fail_count += 1;
-                        }
-                    }
-                }
-                GooseMetric::Transaction(transaction) => {
-                    if !self.configuration.no_metrics && !self.configuration.no_transaction_metrics
-                    {
-                        if let Some(aggregate) = self
-                            .metrics
-                            .transactions
-                            .get_mut(transaction.scenario_index)
-                            .and_then(|transactions| {
-                                transactions.get_mut(transaction.transaction_index)
-                            })
-                        {
-                            aggregate.set_time(transaction.run_time, transaction.success);
-                        }
-                    }
-                }
-                GooseMetric::Scenario(scenario) => {
-                    if !self.configuration.no_metrics && !self.configuration.no_scenario_metrics {
-                        if let Some(aggregate) = self.metrics.scenarios.get_mut(scenario.index) {
-                            aggregate.update(scenario.run_time, scenario.user);
-                        }
-                    }
-                }
-                GooseMetric::All {
-                    request,
-                    transaction,
-                    scenario,
-                } => {
-                    if !self.configuration.no_metrics {
-                        let method_label = request.raw.method_label();
-                        let key = format!("{} {}", method_label, request.name);
-                        let aggregate = self.metrics.requests.entry(key).or_insert_with(|| {
-                            crate::metrics::GooseRequestMetricAggregate::new(
-                                &request.name,
-                                request.raw.method,
-                                self.metrics.hash,
-                                &request.raw.custom_method,
-                            )
-                        });
-                        if !request.update {
-                            aggregate.record_time(request.response_time, false);
-                            if !self.configuration.no_status_codes {
-                                aggregate.set_status_code(request.status_code);
-                                aggregate.record_status_code_time(
-                                    request.status_code,
-                                    request.response_time,
-                                );
-                            }
-                        }
-                        if request.success {
-                            aggregate.success_count += 1;
-                        } else {
-                            aggregate.fail_count += 1;
-                        }
-                    }
-                    if !self.configuration.no_metrics && !self.configuration.no_transaction_metrics
-                    {
-                        if let Some(aggregate) = self
-                            .metrics
-                            .transactions
-                            .get_mut(transaction.scenario_index)
-                            .and_then(|transactions| {
-                                transactions.get_mut(transaction.transaction_index)
-                            })
-                        {
-                            aggregate.set_time(transaction.run_time, transaction.success);
-                        }
-                    }
-                    if !self.configuration.no_metrics && !self.configuration.no_scenario_metrics {
-                        if let Some(aggregate) = self.metrics.scenarios.get_mut(scenario.index) {
-                            aggregate.update(scenario.run_time, scenario.user);
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -1256,11 +1149,13 @@ impl GooseAttack {
     async fn execute_gaggle_manager(mut self) -> Result<GooseMetrics, GooseError> {
         self.attack_mode = AttackMode::Manager;
         let expect_workers = self.configuration.expect_workers.unwrap_or_default();
+        self.initialize_gaggle_worker_metrics();
         let manager = gaggle::Manager::new(
             expect_workers,
             self.metrics.hash,
             self.configuration.no_hash_check,
             self.effective_worker_configuration(),
+            std::mem::take(&mut self.metrics),
         );
         let manager_metrics = manager.clone();
 
@@ -1289,7 +1184,7 @@ impl GooseAttack {
             ),
             detail: error.to_string(),
         })?;
-        self.aggregate_gaggle_worker_metrics(manager_metrics.take_metrics().await);
+        self.metrics = manager_metrics.take_metrics().await;
         info!("all Gaggle workers registered");
 
         Ok(self.metrics)

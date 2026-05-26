@@ -13,7 +13,7 @@ use std::sync::{
 use std::time::Duration;
 
 use crate::config::DEFAULT_GAGGLE_TIMEOUT_SECONDS;
-use crate::metrics::GooseMetric;
+use crate::metrics::{GooseMetric, GooseMetrics};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Notify, RwLock};
 use tokio_stream::{wrappers::ReceiverStream, wrappers::TcpListenerStream, StreamExt};
@@ -327,7 +327,7 @@ struct ManagerState {
     accepted_metrics: AtomicUsize,
     metric_streams: AtomicUsize,
     all_metric_streams_received: Notify,
-    metrics: RwLock<Vec<GooseMetric>>,
+    metrics: RwLock<GooseMetrics>,
     completed_workers: RwLock<HashSet<String>>,
     all_workers_completed: Notify,
     worker_failure: RwLock<Option<String>>,
@@ -357,6 +357,7 @@ impl Manager {
         load_test_hash: u64,
         no_hash_check: bool,
         mut effective_config: EffectiveWorkerConfiguration,
+        metrics: GooseMetrics,
     ) -> Self {
         effective_config.worker_count = expect_workers as u32;
 
@@ -371,7 +372,7 @@ impl Manager {
                 accepted_metrics: AtomicUsize::new(0),
                 metric_streams: AtomicUsize::new(0),
                 all_metric_streams_received: Notify::new(),
-                metrics: RwLock::new(Vec::new()),
+                metrics: RwLock::new(metrics),
                 completed_workers: RwLock::new(HashSet::new()),
                 all_workers_completed: Notify::new(),
                 worker_failure: RwLock::new(None),
@@ -400,8 +401,12 @@ impl Manager {
         self.state.accepted_metrics.load(Ordering::Relaxed)
     }
 
-    pub async fn take_metrics(&self) -> Vec<GooseMetric> {
+    pub async fn take_metrics(&self) -> GooseMetrics {
         std::mem::take(&mut *self.state.metrics.write().await)
+    }
+
+    pub fn retained_worker_metrics_count(&self) -> usize {
+        0
     }
 
     async fn completed_workers_count_for_stage(&self, stage: LifecycleStage) -> usize {
@@ -501,6 +506,23 @@ impl Manager {
                 })?;
         }
         Ok(())
+    }
+
+    async fn aggregate_worker_metrics(&self, worker_metrics: Vec<GooseMetric>) {
+        if worker_metrics.is_empty() {
+            return;
+        }
+
+        let mut metrics = self.state.metrics.write().await;
+        for metric in worker_metrics {
+            metrics.aggregate_gaggle_worker_metric(
+                metric,
+                self.state.effective_config.no_metrics,
+                self.state.effective_config.no_transaction_metrics,
+                self.state.effective_config.no_scenario_metrics,
+                self.state.effective_config.no_status_codes,
+            );
+        }
     }
 }
 
@@ -713,17 +735,12 @@ impl pb::gaggle_server::Gaggle for Manager {
             accepted_metrics += 1;
 
             if worker_metrics.len() >= METRIC_STREAM_FLUSH_INTERVAL {
-                self.state
-                    .metrics
-                    .write()
-                    .await
-                    .extend(worker_metrics.drain(..));
+                self.aggregate_worker_metrics(std::mem::take(&mut worker_metrics))
+                    .await;
             }
         }
 
-        if !worker_metrics.is_empty() {
-            self.state.metrics.write().await.extend(worker_metrics);
-        }
+        self.aggregate_worker_metrics(worker_metrics).await;
         self.state
             .accepted_metrics
             .fetch_add(accepted_metrics, Ordering::Relaxed);
