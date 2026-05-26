@@ -12,6 +12,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use crate::config::DEFAULT_GAGGLE_TIMEOUT_SECONDS;
 use crate::metrics::GooseMetric;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, Notify, RwLock};
@@ -27,7 +28,8 @@ mod protocol;
 
 /// Gaggle protocol version supported by this implementation.
 pub const PROTOCOL_VERSION: u32 = 1;
-const DEFAULT_MANAGER_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_MANAGER_LIFECYCLE_TIMEOUT: Duration =
+    Duration::from_secs(DEFAULT_GAGGLE_TIMEOUT_SECONDS as u64);
 
 #[derive(Debug, Clone, Copy)]
 enum LifecycleStage {

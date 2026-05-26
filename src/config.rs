@@ -17,6 +17,10 @@ use crate::test_plan::TestPlan;
 use crate::util;
 use crate::{GooseAttack, GooseError};
 
+/// Built-in Manager lifecycle timeout for Gaggle, in seconds.
+#[cfg(feature = "gaggle")]
+pub(crate) const DEFAULT_GAGGLE_TIMEOUT_SECONDS: usize = 60;
+
 /// Runtime options available when launching a Goose load test.
 ///
 /// Custom defaults can be programmatically set for most of these options using the
@@ -255,6 +259,10 @@ pub struct GooseConfiguration {
     #[cfg(feature = "gaggle")]
     #[options(no_short)]
     pub no_hash_check: bool,
+    /// Sets Manager lifecycle timeout, in seconds (default: 60)
+    #[cfg(feature = "gaggle")]
+    #[options(no_short, meta = "VALUE")]
+    pub gaggle_timeout: Option<usize>,
 }
 
 /// Optionally defines a subset of active Scenarios to run during a load test.
@@ -425,6 +433,9 @@ pub(crate) struct GooseDefaults {
     /// An optional default for disabling Gaggle hash validation.
     #[cfg(feature = "gaggle")]
     pub no_hash_check: Option<bool>,
+    /// An optional default Manager lifecycle timeout, in seconds.
+    #[cfg(feature = "gaggle")]
+    pub gaggle_timeout: Option<usize>,
     /// An optional default for PDF generation timeout (seconds).
     #[cfg(feature = "pdf-reports")]
     pub pdf_timeout: Option<u64>,
@@ -560,6 +571,9 @@ pub enum GooseDefault {
     /// An optional default for disabling Gaggle hash validation.
     #[cfg(feature = "gaggle")]
     NoHashCheck,
+    /// An optional default Manager lifecycle timeout, in seconds.
+    #[cfg(feature = "gaggle")]
+    GaggleTimeout,
     /// An optional default for PDF generation timeout (seconds).
     #[cfg(feature = "pdf-reports")]
     PdfTimeout,
@@ -739,7 +753,8 @@ impl GooseDefaultType<&str> for GooseAttack {
             #[cfg(feature = "gaggle")]
             GooseDefault::ExpectWorkers
             | GooseDefault::ManagerBindPort
-            | GooseDefault::ManagerPort => {
+            | GooseDefault::ManagerPort
+            | GooseDefault::GaggleTimeout => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: value.to_string(),
@@ -841,6 +856,8 @@ impl GooseDefaultType<usize> for GooseAttack {
             GooseDefault::ManagerBindPort => self.defaults.manager_bind_port = Some(value as u16),
             #[cfg(feature = "gaggle")]
             GooseDefault::ManagerPort => self.defaults.manager_port = Some(value as u16),
+            #[cfg(feature = "gaggle")]
+            GooseDefault::GaggleTimeout => self.defaults.gaggle_timeout = Some(value),
             #[cfg(feature = "pdf-reports")]
             GooseDefault::PdfTimeout => {
                 self.defaults.pdf_timeout = Some(value as u64)
@@ -1026,7 +1043,8 @@ impl GooseDefaultType<bool> for GooseAttack {
             #[cfg(feature = "gaggle")]
             GooseDefault::ExpectWorkers
             | GooseDefault::ManagerBindPort
-            | GooseDefault::ManagerPort => {
+            | GooseDefault::ManagerPort
+            | GooseDefault::GaggleTimeout => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value}"),
@@ -1173,7 +1191,8 @@ impl GooseDefaultType<GooseCoordinatedOmissionMitigation> for GooseAttack {
             #[cfg(feature = "gaggle")]
             GooseDefault::ExpectWorkers
             | GooseDefault::ManagerBindPort
-            | GooseDefault::ManagerPort => {
+            | GooseDefault::ManagerPort
+            | GooseDefault::GaggleTimeout => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value:?}"),
@@ -1315,7 +1334,8 @@ impl GooseDefaultType<GooseLogFormat> for GooseAttack {
             #[cfg(feature = "gaggle")]
             GooseDefault::ExpectWorkers
             | GooseDefault::ManagerBindPort
-            | GooseDefault::ManagerPort => {
+            | GooseDefault::ManagerPort
+            | GooseDefault::GaggleTimeout => {
                 return Err(GooseError::InvalidOption {
                     option: format!("GooseDefault::{key:?}"),
                     value: format!("{value:?}"),
@@ -2383,6 +2403,28 @@ impl GooseConfiguration {
                     },
                 ])
                 .unwrap_or(false);
+
+            // Configure `gaggle_timeout`.
+            self.gaggle_timeout = self.get_value(vec![
+                // Use --gaggle-timeout if set.
+                GooseValue {
+                    value: self.gaggle_timeout,
+                    filter: self.gaggle_timeout.is_none(),
+                    message: "gaggle_timeout",
+                },
+                // Otherwise use GooseDefault if set.
+                GooseValue {
+                    value: defaults.gaggle_timeout,
+                    filter: defaults.gaggle_timeout.is_none(),
+                    message: "gaggle_timeout",
+                },
+                // Otherwise use the built-in Gaggle default.
+                GooseValue {
+                    value: Some(DEFAULT_GAGGLE_TIMEOUT_SECONDS),
+                    filter: false,
+                    message: "",
+                },
+            ]);
         }
 
         // Configure `pdf_timeout` when PDF reports feature is enabled.
@@ -2800,6 +2842,14 @@ impl GooseConfiguration {
             });
         }
 
+        if matches!(self.gaggle_timeout, Some(0)) {
+            return Err(GooseError::InvalidOption {
+                option: "`configuration.gaggle_timeout`".to_string(),
+                value: "0".to_string(),
+                detail: "`configuration.gaggle_timeout` must be greater than 0.".to_string(),
+            });
+        }
+
         Ok(())
     }
 
@@ -3072,6 +3122,8 @@ mod test {
             .set_default(GooseDefault::ManagerPort, 5117)
             .unwrap()
             .set_default(GooseDefault::NoHashCheck, true)
+            .unwrap()
+            .set_default(GooseDefault::GaggleTimeout, 30)
             .unwrap();
 
         assert_eq!(goose_attack.defaults.manager, Some(true));
@@ -3087,6 +3139,7 @@ mod test {
         );
         assert_eq!(goose_attack.defaults.manager_port, Some(5117));
         assert_eq!(goose_attack.defaults.no_hash_check, Some(true));
+        assert_eq!(goose_attack.defaults.gaggle_timeout, Some(30));
     }
 
     #[cfg(feature = "gaggle")]
@@ -3107,7 +3160,62 @@ mod test {
         assert_eq!(configuration.manager_host, "127.0.0.1");
         assert_eq!(configuration.manager_port, 5115);
         assert!(!configuration.no_hash_check);
+        assert_eq!(
+            configuration.gaggle_timeout,
+            Some(DEFAULT_GAGGLE_TIMEOUT_SECONDS)
+        );
         configuration.validate().unwrap();
+    }
+
+    #[cfg(feature = "gaggle")]
+    #[test]
+    fn configure_gaggle_timeout_from_cli_and_default() {
+        let mut defaults = GooseDefaults::default();
+        defaults.gaggle_timeout = Some(45);
+        let mut configuration = GooseConfiguration::parse_args_default(&[
+            "--manager",
+            "--expect-workers",
+            "2",
+            "--gaggle-timeout",
+            "15",
+        ])
+        .expect("failed to parse options and generate a configuration");
+
+        configuration.configure(&defaults);
+
+        assert_eq!(configuration.gaggle_timeout, Some(15));
+
+        let mut configuration =
+            GooseConfiguration::parse_args_default(&["--manager", "--expect-workers", "2"])
+                .expect("failed to parse options and generate a configuration");
+
+        configuration.configure(&defaults);
+
+        assert_eq!(configuration.gaggle_timeout, Some(45));
+    }
+
+    #[cfg(feature = "gaggle")]
+    #[test]
+    fn validate_gaggle_timeout_rejects_zero() {
+        let defaults = GooseDefaults::default();
+        let mut configuration = GooseConfiguration::parse_args_default(&[
+            "--manager",
+            "--expect-workers",
+            "2",
+            "--gaggle-timeout",
+            "0",
+        ])
+        .expect("failed to parse options and generate a configuration");
+
+        configuration.configure(&defaults);
+
+        let error = configuration.validate().unwrap_err();
+        match error {
+            GooseError::InvalidOption { option, .. } => {
+                assert_eq!(option, "`configuration.gaggle_timeout`");
+            }
+            unexpected => panic!("unexpected error: {:?}", unexpected),
+        }
     }
 
     #[cfg(feature = "gaggle")]
