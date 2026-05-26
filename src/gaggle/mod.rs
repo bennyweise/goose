@@ -10,10 +10,11 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
+use std::time::Duration;
 
 use crate::metrics::GooseMetric;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, Notify, RwLock};
+use tokio::sync::{mpsc, oneshot, Notify, RwLock};
 use tokio_stream::{wrappers::ReceiverStream, wrappers::TcpListenerStream, StreamExt};
 use tonic::transport::Server;
 use tonic::{Request, Response, Status};
@@ -26,6 +27,24 @@ mod protocol;
 
 /// Gaggle protocol version supported by this implementation.
 pub const PROTOCOL_VERSION: u32 = 1;
+const DEFAULT_MANAGER_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy)]
+enum LifecycleStage {
+    WorkerRegistration,
+    WorkerCompletion,
+    WorkerMetricStreams,
+}
+
+impl fmt::Display for LifecycleStage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LifecycleStage::WorkerRegistration => write!(formatter, "worker registration"),
+            LifecycleStage::WorkerCompletion => write!(formatter, "worker completion"),
+            LifecycleStage::WorkerMetricStreams => write!(formatter, "worker metric streams"),
+        }
+    }
+}
 
 /// Effective configuration sent by a Manager to each Worker when it registers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,6 +260,13 @@ pub enum ManagerError {
     InvalidBindAddress(std::net::AddrParseError),
     Io(std::io::Error),
     Transport(tonic::transport::Error),
+    LifecycleTimeout {
+        stage: &'static str,
+        expected_workers: usize,
+        observed_workers: usize,
+        timeout: Duration,
+    },
+    WorkerFailed(String),
 }
 
 impl fmt::Display for ManagerError {
@@ -253,6 +279,16 @@ impl fmt::Display for ManagerError {
             ManagerError::Transport(error) => {
                 write!(formatter, "Gaggle manager transport failed: {error}")
             }
+            ManagerError::LifecycleTimeout {
+                stage,
+                expected_workers,
+                observed_workers,
+                timeout,
+            } => write!(
+                formatter,
+                "Gaggle manager timed out waiting for {stage}: {observed_workers}/{expected_workers} worker(s) observed within {timeout:?}"
+            ),
+            ManagerError::WorkerFailed(error) => write!(formatter, "Gaggle worker failed: {error}"),
         }
     }
 }
@@ -291,6 +327,7 @@ struct ManagerState {
     metrics: RwLock<Vec<GooseMetric>>,
     completed_workers: RwLock<HashSet<String>>,
     all_workers_completed: Notify,
+    worker_failure: RwLock<Option<String>>,
 }
 
 #[derive(Debug)]
@@ -334,6 +371,7 @@ impl Manager {
                 metrics: RwLock::new(Vec::new()),
                 completed_workers: RwLock::new(HashSet::new()),
                 all_workers_completed: Notify::new(),
+                worker_failure: RwLock::new(None),
             }),
         }
     }
@@ -363,28 +401,74 @@ impl Manager {
         std::mem::take(&mut *self.state.metrics.write().await)
     }
 
-    pub async fn wait_for_expected_workers(&self) {
+    async fn completed_workers_count_for_stage(&self, stage: LifecycleStage) -> usize {
+        match stage {
+            LifecycleStage::WorkerRegistration => self.connected_workers_count().await,
+            LifecycleStage::WorkerCompletion => self.state.completed_workers.read().await.len(),
+            LifecycleStage::WorkerMetricStreams => {
+                self.state.metric_streams.load(Ordering::Relaxed)
+            }
+        }
+    }
+
+    async fn timeout_error(&self, stage: LifecycleStage, timeout: Duration) -> ManagerError {
+        ManagerError::LifecycleTimeout {
+            stage: match stage {
+                LifecycleStage::WorkerRegistration => "worker registration",
+                LifecycleStage::WorkerCompletion => "worker completion",
+                LifecycleStage::WorkerMetricStreams => "worker metric streams",
+            },
+            expected_workers: self.state.expect_workers,
+            observed_workers: self.completed_workers_count_for_stage(stage).await,
+            timeout,
+        }
+    }
+
+    async fn worker_failure(&self) -> Option<String> {
+        self.state.worker_failure.read().await.clone()
+    }
+
+    async fn record_worker_failure(&self, error: String) {
+        let mut worker_failure = self.state.worker_failure.write().await;
+        if worker_failure.is_none() {
+            *worker_failure = Some(error);
+            self.state.all_workers_registered.notify_waiters();
+            self.state.all_workers_completed.notify_waiters();
+            self.state.all_metric_streams_received.notify_waiters();
+        }
+    }
+
+    pub async fn wait_for_expected_workers(&self) -> Result<(), ManagerError> {
         loop {
+            if let Some(error) = self.worker_failure().await {
+                return Err(ManagerError::WorkerFailed(error));
+            }
             if self.connected_workers_count().await >= self.state.expect_workers {
-                return;
+                return Ok(());
             }
             self.state.all_workers_registered.notified().await;
         }
     }
 
-    pub async fn wait_for_worker_metric_streams(&self) {
+    pub async fn wait_for_worker_metric_streams(&self) -> Result<(), ManagerError> {
         loop {
+            if let Some(error) = self.worker_failure().await {
+                return Err(ManagerError::WorkerFailed(error));
+            }
             if self.state.metric_streams.load(Ordering::Relaxed) >= self.state.expect_workers {
-                return;
+                return Ok(());
             }
             self.state.all_metric_streams_received.notified().await;
         }
     }
 
-    pub async fn wait_for_worker_completion(&self) {
+    pub async fn wait_for_worker_completion(&self) -> Result<(), ManagerError> {
         loop {
+            if let Some(error) = self.worker_failure().await {
+                return Err(ManagerError::WorkerFailed(error));
+            }
             if self.state.completed_workers.read().await.len() >= self.state.expect_workers {
-                return;
+                return Ok(());
             }
             self.state.all_workers_completed.notified().await;
         }
@@ -400,15 +484,67 @@ impl Manager {
         }
     }
 
-    pub async fn run_workers(&self) {
+    pub async fn run_workers(&self) -> Result<(), ManagerError> {
         let workers = self.state.workers.read().await;
-        for worker in workers.values() {
-            let _ = worker
+        for (worker_id, worker) in workers.iter() {
+            worker
                 .commands_tx
                 .send(Ok(manager_command(pb::manager_command::Command::Run)))
-                .await;
+                .await
+                .map_err(|_| {
+                    ManagerError::WorkerFailed(format!(
+                        "failed to send run command to worker {worker_id}"
+                    ))
+                })?;
         }
+        Ok(())
     }
+}
+
+async fn wait_for_stage<F>(
+    manager: &Manager,
+    stage: LifecycleStage,
+    timeout: Duration,
+    wait: F,
+) -> Result<(), ManagerError>
+where
+    F: std::future::Future<Output = Result<(), ManagerError>>,
+{
+    match tokio::time::timeout(timeout, wait).await {
+        Ok(result) => result,
+        Err(_) => Err(manager.timeout_error(stage, timeout).await),
+    }
+}
+
+async fn run_manager_lifecycle(manager: Manager, timeout: Duration) -> Result<(), ManagerError> {
+    let result = async {
+        wait_for_stage(
+            &manager,
+            LifecycleStage::WorkerRegistration,
+            timeout,
+            manager.wait_for_expected_workers(),
+        )
+        .await?;
+        manager.run_workers().await?;
+        wait_for_stage(
+            &manager,
+            LifecycleStage::WorkerCompletion,
+            timeout,
+            manager.wait_for_worker_completion(),
+        )
+        .await?;
+        wait_for_stage(
+            &manager,
+            LifecycleStage::WorkerMetricStreams,
+            timeout,
+            manager.wait_for_worker_metric_streams(),
+        )
+        .await
+    }
+    .await;
+
+    manager.shutdown_workers().await;
+    result
 }
 
 impl Clone for Manager {
@@ -425,22 +561,42 @@ pub async fn serve_manager_until_registered(
     bind_host: &str,
     bind_port: u16,
 ) -> Result<(), ManagerError> {
+    serve_manager_until_registered_with_timeout(
+        manager,
+        bind_host,
+        bind_port,
+        DEFAULT_MANAGER_LIFECYCLE_TIMEOUT,
+    )
+    .await
+}
+
+/// Serve a Manager with a bounded lifecycle timeout.
+pub async fn serve_manager_until_registered_with_timeout(
+    manager: Manager,
+    bind_host: &str,
+    bind_port: u16,
+    lifecycle_timeout: Duration,
+) -> Result<(), ManagerError> {
     let address: SocketAddr = format!("{bind_host}:{bind_port}").parse()?;
     let listener = TcpListener::bind(address).await?;
     let incoming = TcpListenerStream::new(listener);
     let server_manager = manager.clone();
     let wait_manager = manager.clone();
+    let (lifecycle_result_tx, lifecycle_result_rx) = oneshot::channel();
 
     Server::builder()
         .add_service(pb::gaggle_server::GaggleServer::new(server_manager))
         .serve_with_incoming_shutdown(incoming, async move {
-            wait_manager.wait_for_expected_workers().await;
-            wait_manager.run_workers().await;
-            wait_manager.wait_for_worker_completion().await;
-            wait_manager.wait_for_worker_metric_streams().await;
-            wait_manager.shutdown_workers().await;
+            let result = run_manager_lifecycle(wait_manager, lifecycle_timeout).await;
+            let _ = lifecycle_result_tx.send(result);
         })
         .await?;
+
+    lifecycle_result_rx.await.unwrap_or_else(|_| {
+        Err(ManagerError::WorkerFailed(
+            "manager lifecycle stopped".to_string(),
+        ))
+    })?;
 
     Ok(())
 }
@@ -519,9 +675,22 @@ impl pb::gaggle_server::Gaggle for Manager {
         let mut worker_metrics = Vec::new();
 
         while let Some(metric) = stream.next().await {
-            let metric = GooseMetric::try_from(metric?).map_err(|error| {
-                Status::invalid_argument(format!("invalid worker metric: {error}"))
-            })?;
+            let metric = match metric {
+                Ok(metric) => metric,
+                Err(error) => {
+                    let message = format!("worker metric stream failed: {error}");
+                    self.record_worker_failure(message.clone()).await;
+                    return Err(Status::internal(message));
+                }
+            };
+            let metric = match GooseMetric::try_from(metric) {
+                Ok(metric) => metric,
+                Err(error) => {
+                    let message = format!("invalid worker metric: {error}");
+                    self.record_worker_failure(message.clone()).await;
+                    return Err(Status::invalid_argument(message));
+                }
+            };
             worker_metrics.push(metric);
             accepted_metrics += 1;
         }
@@ -546,7 +715,17 @@ impl pb::gaggle_server::Gaggle for Manager {
         request: Request<pb::WorkerStatus>,
     ) -> Result<Response<pb::Empty>, Status> {
         let status = request.into_inner();
-        if status.phase == "completed" {
+        if status.phase == "failed" || !status.last_error.is_empty() {
+            let error = if status.last_error.is_empty() {
+                format!("worker {} reported failure", status.worker_id)
+            } else {
+                format!(
+                    "worker {} reported failure: {}",
+                    status.worker_id, status.last_error
+                )
+            };
+            self.record_worker_failure(error).await;
+        } else if status.phase == "completed" {
             let mut completed_workers = self.state.completed_workers.write().await;
             completed_workers.insert(status.worker_id);
             if completed_workers.len() >= self.state.expect_workers {

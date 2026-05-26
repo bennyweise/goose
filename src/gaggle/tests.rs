@@ -10,6 +10,7 @@ use tokio_stream::StreamExt;
 use tonic::transport::Server;
 
 const LOAD_TEST_HASH: u64 = 42;
+const TEST_LIFECYCLE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(10);
 
 fn effective_config() -> EffectiveWorkerConfiguration {
     EffectiveWorkerConfiguration {
@@ -63,6 +64,17 @@ async fn register_worker(
         .next()
         .await
         .ok_or_else(|| Status::internal("missing manager command"))?
+}
+
+async fn register_worker_stream(
+    manager: &Manager,
+    worker_id: &str,
+) -> ReceiverStream<Result<pb::ManagerCommand, Status>> {
+    manager
+        .register_worker(Request::new(register_request(worker_id, LOAD_TEST_HASH)))
+        .await
+        .expect("worker should register")
+        .into_inner()
 }
 
 async fn spawn_manager_server(manager: Manager) -> String {
@@ -356,6 +368,138 @@ async fn gaggle_worker_streams_metrics_to_real_manager() {
 
     assert_eq!(accepted_metrics, 1);
     assert_eq!(manager.accepted_metrics_count(), 1);
+}
+
+#[tokio::test]
+async fn gaggle_manager_lifecycle_times_out_waiting_for_missing_workers() {
+    let manager = manager(1, false);
+
+    let error = run_manager_lifecycle(manager, TEST_LIFECYCLE_TIMEOUT)
+        .await
+        .expect_err("manager should time out when no workers register");
+
+    match error {
+        ManagerError::LifecycleTimeout {
+            stage,
+            expected_workers,
+            observed_workers,
+            ..
+        } => {
+            assert_eq!(stage, "worker registration");
+            assert_eq!(expected_workers, 1);
+            assert_eq!(observed_workers, 0);
+        }
+        unexpected => panic!("unexpected error: {unexpected:?}"),
+    }
+}
+
+#[tokio::test]
+async fn gaggle_manager_lifecycle_times_out_waiting_for_worker_completion() {
+    let manager = manager(1, false);
+    let mut stream = register_worker_stream(&manager, "worker-1").await;
+    stream
+        .next()
+        .await
+        .expect("manager should send prepare")
+        .expect("prepare should be valid");
+
+    let error = run_manager_lifecycle(manager, TEST_LIFECYCLE_TIMEOUT)
+        .await
+        .expect_err("manager should time out when worker never completes");
+
+    match error {
+        ManagerError::LifecycleTimeout {
+            stage,
+            expected_workers,
+            observed_workers,
+            ..
+        } => {
+            assert_eq!(stage, "worker completion");
+            assert_eq!(expected_workers, 1);
+            assert_eq!(observed_workers, 0);
+        }
+        unexpected => panic!("unexpected error: {unexpected:?}"),
+    }
+}
+
+#[tokio::test]
+async fn gaggle_manager_lifecycle_times_out_waiting_for_metric_streams() {
+    let manager = manager(1, false);
+    let mut stream = register_worker_stream(&manager, "worker-1").await;
+    stream
+        .next()
+        .await
+        .expect("manager should send prepare")
+        .expect("prepare should be valid");
+    manager
+        .send_status(Request::new(pb::WorkerStatus {
+            worker_id: "worker-1".to_string(),
+            phase: "completed".to_string(),
+            active_users: 0,
+            total_users: 1,
+            completed_users: 1,
+            last_error: String::new(),
+        }))
+        .await
+        .expect("worker status should be accepted");
+
+    let error = run_manager_lifecycle(manager, TEST_LIFECYCLE_TIMEOUT)
+        .await
+        .expect_err("manager should time out when worker never streams metrics");
+
+    match error {
+        ManagerError::LifecycleTimeout {
+            stage,
+            expected_workers,
+            observed_workers,
+            ..
+        } => {
+            assert_eq!(stage, "worker metric streams");
+            assert_eq!(expected_workers, 1);
+            assert_eq!(observed_workers, 0);
+        }
+        unexpected => panic!("unexpected error: {unexpected:?}"),
+    }
+}
+
+#[tokio::test]
+async fn gaggle_manager_lifecycle_fails_when_worker_reports_failure() {
+    let manager = manager(1, false);
+    let mut stream = register_worker_stream(&manager, "worker-1").await;
+    stream
+        .next()
+        .await
+        .expect("manager should send prepare")
+        .expect("prepare should be valid");
+    let lifecycle_manager = manager.clone();
+    let lifecycle = tokio::spawn(async move {
+        run_manager_lifecycle(lifecycle_manager, TEST_LIFECYCLE_TIMEOUT).await
+    });
+
+    manager
+        .send_status(Request::new(pb::WorkerStatus {
+            worker_id: "worker-1".to_string(),
+            phase: "failed".to_string(),
+            active_users: 0,
+            total_users: 1,
+            completed_users: 0,
+            last_error: "transaction error".to_string(),
+        }))
+        .await
+        .expect("worker status should be accepted");
+
+    let error = lifecycle
+        .await
+        .expect("lifecycle task should finish")
+        .expect_err("manager should fail when worker reports failure");
+
+    match error {
+        ManagerError::WorkerFailed(error) => {
+            assert!(error.contains("worker-1"));
+            assert!(error.contains("transaction error"));
+        }
+        unexpected => panic!("unexpected error: {unexpected:?}"),
+    }
 }
 
 #[test]

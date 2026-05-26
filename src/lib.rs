@@ -1347,9 +1347,37 @@ impl GooseAttack {
                 gaggle::pb::manager_command::Command::Run => {
                     info!("Gaggle worker received run command");
                     self.test_plan = TestPlan::build(&self.configuration);
-                    self.prepare_load_test()?;
+                    if let Err(error) = self.prepare_load_test() {
+                        let _ = gaggle::send_worker_status_to_manager(
+                            manager_endpoint.clone(),
+                            worker_id.clone(),
+                            "failed".to_string(),
+                            0,
+                            0,
+                            0,
+                            error.to_string(),
+                        )
+                        .await;
+                        return Err(error);
+                    }
                     let load_test_hash = self.metrics.hash;
-                    self = self.start_attack().await?;
+                    let total_users = self.metrics.total_users as u64;
+                    self = match self.start_attack().await {
+                        Ok(goose_attack) => goose_attack,
+                        Err(error) => {
+                            let _ = gaggle::send_worker_status_to_manager(
+                                manager_endpoint.clone(),
+                                worker_id.clone(),
+                                "failed".to_string(),
+                                0,
+                                total_users,
+                                0,
+                                error.to_string(),
+                            )
+                            .await;
+                            return Err(error);
+                        }
+                    };
                     self.metrics.hash = load_test_hash;
                     gaggle::send_worker_status_to_manager(
                         manager_endpoint.clone(),
