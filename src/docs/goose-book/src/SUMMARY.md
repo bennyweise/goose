@@ -32,6 +32,7 @@
     - [Manager](gaggle/manager.md)
     - [Worker](gaggle/worker.md)
     - [Configuration](gaggle/config.md)
+    - [UI](gaggle/ui.md)
     - [Technical details](gaggle/technical.md)
 
 - [Coordinated Omission](coordinated-omission/overview.md)

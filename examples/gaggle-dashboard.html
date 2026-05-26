@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Goose Gaggle Dashboard</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1020;
+      --panel: #11182c;
+      --panel-2: #17213a;
+      --text: #e8eefc;
+      --muted: #91a0bd;
+      --line: #25304f;
+      --accent: #7dd3fc;
+      --accent-2: #a78bfa;
+      --good: #34d399;
+      --warn: #fbbf24;
+      --bad: #fb7185;
+      --shadow: 0 20px 60px rgb(0 0 0 / 30%);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(circle at top left, rgb(125 211 252 / 18%), transparent 30rem),
+        radial-gradient(circle at top right, rgb(167 139 250 / 16%), transparent 28rem),
+        var(--bg);
+      color: var(--text);
+    }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      display: flex;
+      gap: 1rem;
+      align-items: center;
+      justify-content: space-between;
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid var(--line);
+      background: rgb(11 16 32 / 86%);
+      backdrop-filter: blur(18px);
+    }
+
+    h1, h2, h3 { margin: 0; }
+    h1 { font-size: 1.1rem; letter-spacing: .02em; }
+    h2 { font-size: .95rem; color: var(--muted); font-weight: 600; }
+
+    main { padding: 1.25rem; max-width: 1480px; margin: 0 auto; }
+
+    .connection, .toolbar, .controls, .tabs { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; }
+    .brand { display: flex; flex-direction: column; gap: .2rem; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: .35rem;
+      padding: .35rem .6rem;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: rgb(255 255 255 / 4%);
+      color: var(--muted);
+      font-size: .78rem;
+    }
+    .dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--warn); box-shadow: 0 0 18px currentColor; }
+    .dot.connected { background: var(--good); }
+    .dot.failed { background: var(--bad); }
+
+    input, button, select {
+      border: 1px solid var(--line);
+      border-radius: .6rem;
+      background: var(--panel);
+      color: var(--text);
+      padding: .55rem .7rem;
+      font: inherit;
+    }
+    input { min-width: 9rem; }
+    button { cursor: pointer; transition: transform .12s ease, border-color .12s ease, background .12s ease; }
+    button:hover { transform: translateY(-1px); border-color: var(--accent); }
+    button.primary { background: linear-gradient(135deg, #0284c7, #7c3aed); border-color: transparent; }
+    button.danger { border-color: rgb(251 113 133 / 45%); color: #fecdd3; }
+    button.ghost { background: transparent; }
+
+    .grid { display: grid; gap: 1rem; }
+    .cards { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .two { grid-template-columns: minmax(0, 1.5fr) minmax(20rem, .8fr); }
+
+    .card {
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: 1rem;
+      background: linear-gradient(180deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 2%)), var(--panel);
+      box-shadow: var(--shadow);
+      padding: 1rem;
+    }
+    .metric-label { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; }
+    .metric-value { margin-top: .45rem; font-size: clamp(1.35rem, 3vw, 2.25rem); font-weight: 800; line-height: 1; }
+    .metric-sub { margin-top: .35rem; color: var(--muted); font-size: .8rem; }
+
+    .panel-title { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .9rem; }
+    .chart { width: 100%; height: 260px; border-radius: .8rem; background: #0c1327; border: 1px solid var(--line); overflow: hidden; }
+    .chart svg { display: block; width: 100%; height: 100%; }
+
+    table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+    th, td { padding: .65rem .55rem; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: .76rem; text-transform: uppercase; letter-spacing: .06em; }
+    tbody tr:hover { background: rgb(255 255 255 / 4%); }
+
+    .section { margin-top: 1rem; }
+    .tabs { margin: 1rem 0; }
+    .tab.active { border-color: var(--accent); color: var(--text); background: rgb(125 211 252 / 10%); }
+    .view { display: none; }
+    .view.active { display: block; }
+    .empty { color: var(--muted); padding: 2rem; text-align: center; border: 1px dashed var(--line); border-radius: .8rem; }
+    .log { max-height: 16rem; overflow: auto; margin: 0; color: #cbd5e1; font-size: .8rem; line-height: 1.5; }
+    .bad { color: var(--bad); }
+    .good { color: var(--good); }
+    .warn { color: var(--warn); }
+
+    @media (max-width: 1100px) {
+      .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .two { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 720px) {
+      header { align-items: flex-start; flex-direction: column; }
+      .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      main { padding: .8rem; }
+      table { font-size: .78rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Goose Gaggle Dashboard</h1>
+      <h2>Real-time load test control and observability</h2>
+    </div>
+    <div class="connection">
+      <span class="pill"><span id="status-dot" class="dot"></span><span id="status-text">Disconnected</span></span>
+      <input id="endpoint" aria-label="WebSocket endpoint" value="ws://127.0.0.1:5117">
+      <button id="connect" class="primary">Connect</button>
+      <button id="disconnect" class="ghost">Disconnect</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="toolbar">
+        <input id="host" placeholder="https://target.example" aria-label="Target host">
+        <input id="users" placeholder="users" inputmode="numeric" aria-label="Users">
+        <input id="runtime" placeholder="runtime, e.g. 5m" aria-label="Runtime">
+        <button id="apply-host">Set host</button>
+        <button id="apply-users">Set users</button>
+        <button id="apply-runtime">Set runtime</button>
+        <button id="start" class="primary">Start</button>
+        <button id="stop">Stop</button>
+        <button id="shutdown" class="danger">Shutdown</button>
+      </div>
+    </section>
+
+    <section class="grid cards section" id="summary-cards"></section>
+
+    <nav class="tabs" aria-label="Dashboard sections">
+      <button class="tab active" data-view="overview">Overview</button>
+      <button class="tab" data-view="requests">Requests</button>
+      <button class="tab" data-view="failures">Failures</button>
+      <button class="tab" data-view="workers">Workers</button>
+      <button class="tab" data-view="events">Events</button>
+    </nav>
+
+    <section id="overview" class="view active">
+      <div class="grid two">
+        <div class="card">
+          <div class="panel-title"><h3>Throughput and latency</h3><span class="pill">Live polling</span></div>
+          <div class="chart" id="main-chart"></div>
+        </div>
+        <div class="card">
+          <div class="panel-title"><h3>Run shape</h3><span class="pill" id="run-mode">Single node</span></div>
+          <div class="chart" id="user-chart"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="requests" class="view">
+      <div class="card">
+        <div class="panel-title"><h3>Request statistics</h3><span class="pill">Sorted by request volume</span></div>
+        <div id="requests-table"></div>
+      </div>
+    </section>
+
+    <section id="failures" class="view">
+      <div class="card">
+        <div class="panel-title"><h3>Failures and errors</h3><span class="pill">Actionable first</span></div>
+        <div id="failures-table"></div>
+      </div>
+    </section>
+
+    <section id="workers" class="view">
+      <div class="card">
+        <div class="panel-title"><h3>Distributed workers</h3><span class="pill">Gaggle-aware</span></div>
+        <div id="workers-panel" class="empty">
+          Worker registration, heartbeat, and per-worker health are not exposed by the current controller API yet.
+          This panel is reserved for the next protocol slice; aggregate Manager metrics already appear in the overview.
+        </div>
+      </div>
+    </section>
+
+    <section id="events" class="view">
+      <div class="card">
+        <div class="panel-title"><h3>Controller events</h3><button id="clear-log" class="ghost">Clear</button></div>
+        <pre id="log" class="log"></pre>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const state = {
+      ws: null,
+      pending: [],
+      timer: null,
+      config: null,
+      metrics: null,
+      samples: [],
+      lastTotal: 0,
+      lastAt: 0,
+    };
+
+    const endpoint = $('endpoint');
+    endpoint.value = localStorage.getItem('goose.dashboard.endpoint') || endpoint.value;
+
+    function log(message, level = 'info') {
+      const line = `[${new Date().toLocaleTimeString()}] ${message}`;
+      const node = $('log');
+      node.textContent += `${line}\n`;
+      node.scrollTop = node.scrollHeight;
+      console[level === 'error' ? 'error' : 'log'](line);
+    }
+
+    function setStatus(label, className = '') {
+      $('status-text').textContent = label;
+      $('status-dot').className = `dot ${className}`;
+    }
+
+    function sendCommand(request) {
+      if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+        return Promise.reject(new Error('dashboard is not connected'));
+      }
+      return new Promise((resolve, reject) => {
+        state.pending.push({ request, resolve, reject });
+        state.ws.send(JSON.stringify({ request }));
+      });
+    }
+
+    async function command(request, quiet = false) {
+      try {
+        const response = await sendCommand(request);
+        if (!response.success) throw new Error(response.response);
+        if (!quiet) log(`${request}: ${response.response}`);
+        return response.response;
+      } catch (error) {
+        log(`${request}: ${error.message}`, 'error');
+        throw error;
+      }
+    }
+
+    async function fetchJson(request) {
+      const response = await command(request, true);
+      return JSON.parse(response);
+    }
+
+    function connect() {
+      disconnect();
+      localStorage.setItem('goose.dashboard.endpoint', endpoint.value);
+      setStatus('Connecting');
+      const ws = new WebSocket(endpoint.value);
+      state.ws = ws;
+
+      ws.onopen = () => {
+        setStatus('Connected', 'connected');
+        log(`connected to ${endpoint.value}`);
+        poll();
+        state.timer = setInterval(poll, 1500);
+      };
+      ws.onclose = () => {
+        setStatus('Disconnected');
+        if (state.timer) clearInterval(state.timer);
+        state.timer = null;
+        while (state.pending.length) state.pending.shift().reject(new Error('connection closed'));
+        log('connection closed');
+      };
+      ws.onerror = () => setStatus('Connection failed', 'failed');
+      ws.onmessage = (event) => {
+        const pending = state.pending.shift();
+        if (!pending) return;
+        try {
+          pending.resolve(JSON.parse(event.data));
+        } catch (error) {
+          pending.reject(error);
+        }
+      };
+    }
+
+    function disconnect() {
+      if (state.timer) clearInterval(state.timer);
+      state.timer = null;
+      if (state.ws) state.ws.close();
+      state.ws = null;
+    }
+
+    async function poll() {
+      try {
+        const [config, metrics] = await Promise.all([fetchJson('configjson'), fetchJson('metricsjson')]);
+        state.config = config;
+        state.metrics = metrics;
+        rememberSample(metrics);
+        render();
+      } catch (_) {
+        // Errors are already logged by command(). Keep polling so reconnecting Goose works.
+      }
+    }
+
+    function requests(metrics = state.metrics) {
+      return Object.entries(metrics?.requests || {}).map(([key, value]) => {
+        const success = value.success_count || 0;
+        const fail = value.fail_count || 0;
+        const timing = value.raw_data || {};
+        const total = success + fail;
+        const avg = timing.counter ? timing.total_time / timing.counter : 0;
+        return {
+          key,
+          method: value.custom_method || methodName(value.method),
+          path: value.path || key,
+          success,
+          fail,
+          total,
+          failRate: total ? fail / total : 0,
+          avg,
+          min: timing.minimum_time || 0,
+          max: timing.maximum_time || 0,
+          p95: percentile(timing.times || {}, .95),
+          rps: metrics?.duration ? total / metrics.duration : 0,
+          statuses: value.status_code_counts || {},
+        };
+      });
+    }
+
+    function methodName(method) {
+      const names = {
+        Delete: 'DELETE',
+        Get: 'GET',
+        Head: 'HEAD',
+        Patch: 'PATCH',
+        Post: 'POST',
+        Put: 'PUT',
+        Custom: 'CUSTOM',
+      };
+      return names[method] || String(method || 'HTTP').toUpperCase();
+    }
+
+    function percentile(histogram, target) {
+      const entries = Object.entries(histogram).map(([time, count]) => [Number(time), Number(count)]).sort((a, b) => a[0] - b[0]);
+      const total = entries.reduce((sum, [, count]) => sum + count, 0);
+      if (!total) return 0;
+      let seen = 0;
+      for (const [time, count] of entries) {
+        seen += count;
+        if (seen / total >= target) return time;
+      }
+      return entries.at(-1)?.[0] || 0;
+    }
+
+    function rememberSample(metrics) {
+      const now = Date.now();
+      const total = requests(metrics).reduce((sum, row) => sum + row.total, 0);
+      const failures = requests(metrics).reduce((sum, row) => sum + row.fail, 0);
+      const deltaSeconds = state.lastAt ? Math.max((now - state.lastAt) / 1000, .001) : 0;
+      const rps = deltaSeconds ? Math.max((total - state.lastTotal) / deltaSeconds, 0) : 0;
+      state.lastAt = now;
+      state.lastTotal = total;
+      const rows = requests(metrics);
+      state.samples.push({
+        at: now,
+        rps,
+        failures,
+        failRate: total ? failures / total : 0,
+        avg: rows.reduce((sum, row) => sum + row.avg * row.total, 0) / Math.max(total, 1),
+        p95: percentile(mergeHistograms(metrics.requests), .95),
+        users: metrics.total_users || metrics.maximum_users || 0,
+      });
+      state.samples = state.samples.slice(-90);
+    }
+
+    function mergeHistograms(requestMap = {}) {
+      const merged = {};
+      Object.values(requestMap || {}).forEach((request) => {
+        Object.entries(request.raw_data?.times || {}).forEach(([time, count]) => {
+          merged[time] = (merged[time] || 0) + count;
+        });
+      });
+      return merged;
+    }
+
+    function render() {
+      const rows = requests().sort((a, b) => b.total - a.total);
+      const total = rows.reduce((sum, row) => sum + row.total, 0);
+      const failures = rows.reduce((sum, row) => sum + row.fail, 0);
+      const avg = rows.reduce((sum, row) => sum + row.avg * row.total, 0) / Math.max(total, 1);
+      const latest = state.samples.at(-1) || {};
+      const config = state.config || {};
+      $('run-mode').textContent = config.manager ? `Gaggle Manager: ${config.expect_workers || '?'} workers` : config.worker ? 'Gaggle Worker' : 'Single node';
+      $('host').value ||= config.host || '';
+      $('users').value ||= config.users || '';
+      $('runtime').value ||= config.run_time || '';
+
+      renderCards([
+        ['RPS', fmt(latest.rps, 1), 'current throughput'],
+        ['Requests', fmt(total, 0), 'total observed'],
+        ['Failures', fmt(failures, 0), `${pct(total ? failures / total : 0)} failure rate`],
+        ['Avg latency', `${fmt(avg, 0)} ms`, 'weighted average'],
+        ['P95 latency', `${fmt(latest.p95 || 0, 0)} ms`, 'from response histogram'],
+        ['Users', fmt(state.metrics?.total_users || state.metrics?.maximum_users || 0, 0), config.test_plan ? 'test plan driven' : 'configured load'],
+      ]);
+      drawChart('main-chart', [
+        { name: 'RPS', color: '#7dd3fc', values: state.samples.map(s => s.rps) },
+        { name: 'P95 ms', color: '#a78bfa', values: state.samples.map(s => s.p95) },
+      ]);
+      drawChart('user-chart', [
+        { name: 'Users', color: '#34d399', values: state.samples.map(s => s.users) },
+        { name: 'Failure %', color: '#fb7185', values: state.samples.map(s => s.failRate * 100) },
+      ]);
+      renderRequests(rows);
+      renderFailures(rows);
+    }
+
+    function renderCards(cards) {
+      $('summary-cards').innerHTML = cards.map(([label, value, sub]) => `
+        <article class="card">
+          <div class="metric-label">${escapeHtml(label)}</div>
+          <div class="metric-value">${escapeHtml(value)}</div>
+          <div class="metric-sub">${escapeHtml(sub)}</div>
+        </article>
+      `).join('');
+    }
+
+    function renderRequests(rows) {
+      if (!rows.length) return $('requests-table').innerHTML = '<div class="empty">No request metrics yet.</div>';
+      $('requests-table').innerHTML = `<table><thead><tr>
+        <th>Method</th><th>Name</th><th>Requests</th><th>Fails</th><th>Fail %</th><th>RPS</th><th>Avg</th><th>P95</th><th>Min</th><th>Max</th>
+      </tr></thead><tbody>${rows.map(row => `<tr>
+        <td>${escapeHtml(row.method)}</td><td>${escapeHtml(row.path)}</td><td>${fmt(row.total, 0)}</td><td class="${row.fail ? 'bad' : 'good'}">${fmt(row.fail, 0)}</td>
+        <td>${pct(row.failRate)}</td><td>${fmt(row.rps, 2)}</td><td>${fmt(row.avg, 0)} ms</td><td>${fmt(row.p95, 0)} ms</td><td>${fmt(row.min, 0)} ms</td><td>${fmt(row.max, 0)} ms</td>
+      </tr>`).join('')}</tbody></table>`;
+    }
+
+    function renderFailures(rows) {
+      const failing = rows.filter(row => row.fail > 0 || Object.keys(row.statuses).some(code => Number(code) >= 400));
+      if (!failing.length) return $('failures-table').innerHTML = '<div class="empty">No failures observed.</div>';
+      $('failures-table').innerHTML = `<table><thead><tr>
+        <th>Method</th><th>Name</th><th>Fails</th><th>Fail %</th><th>Status codes</th><th>Max latency</th>
+      </tr></thead><tbody>${failing.map(row => `<tr>
+        <td>${escapeHtml(row.method)}</td><td>${escapeHtml(row.path)}</td><td class="bad">${fmt(row.fail, 0)}</td><td>${pct(row.failRate)}</td>
+        <td>${escapeHtml(Object.entries(row.statuses).map(([code, count]) => `${code}: ${count}`).join(', ') || 'n/a')}</td><td>${fmt(row.max, 0)} ms</td>
+      </tr>`).join('')}</tbody></table>`;
+    }
+
+    function drawChart(id, series) {
+      const width = 720, height = 260, pad = 28;
+      const all = series.flatMap(s => s.values).filter(Number.isFinite);
+      const max = Math.max(1, ...all);
+      const points = (values) => values.map((value, index) => {
+        const x = pad + (index / Math.max(values.length - 1, 1)) * (width - pad * 2);
+        const y = height - pad - (value / max) * (height - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(' ');
+      $(id).innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Live chart">
+        <defs><linearGradient id="fill-${id}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#7dd3fc" stop-opacity=".18"/><stop offset="1" stop-color="#7dd3fc" stop-opacity="0"/></linearGradient></defs>
+        ${[0, .25, .5, .75, 1].map(t => `<line x1="${pad}" x2="${width - pad}" y1="${pad + t * (height - pad * 2)}" y2="${pad + t * (height - pad * 2)}" stroke="#25304f"/>`).join('')}
+        ${series.map(s => `<polyline points="${points(s.values)}" fill="none" stroke="${s.color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`).join('')}
+        ${series.map((s, i) => `<text x="${pad + i * 110}" y="22" fill="${s.color}" font-size="13">${escapeHtml(s.name)}</text>`).join('')}
+      </svg>`;
+    }
+
+    function fmt(value, digits = 0) { return Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits }); }
+    function pct(value) { return `${fmt((value || 0) * 100, 2)}%`; }
+    function escapeHtml(value) { return String(value).replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char])); }
+
+    $('connect').onclick = connect;
+    $('disconnect').onclick = disconnect;
+    $('start').onclick = () => command('start').then(poll);
+    $('stop').onclick = () => command('stop').then(poll);
+    $('shutdown').onclick = () => command('shutdown');
+    $('apply-host').onclick = () => command(`host ${$('host').value}`).then(poll);
+    $('apply-users').onclick = () => command(`users ${$('users').value}`).then(poll);
+    $('apply-runtime').onclick = () => command(`runtime ${$('runtime').value}`).then(poll);
+    $('clear-log').onclick = () => $('log').textContent = '';
+    document.querySelectorAll('.tab').forEach(tab => tab.onclick = () => {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+      tab.classList.add('active');
+      $(tab.dataset.view).classList.add('active');
+    });
+
+    renderCards([
+      ['RPS', '0.0', 'connect to Goose'], ['Requests', '0', 'total observed'], ['Failures', '0', '0.00% failure rate'],
+      ['Avg latency', '0 ms', 'weighted average'], ['P95 latency', '0 ms', 'from histogram'], ['Users', '0', 'configured load'],
+    ]);
+    drawChart('main-chart', []);
+    drawChart('user-chart', []);
+  </script>
+</body>
+</html>
