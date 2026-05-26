@@ -15,7 +15,7 @@ use std::time::Duration;
 use crate::config::DEFAULT_GAGGLE_TIMEOUT_SECONDS;
 use crate::metrics::GooseMetric;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, Notify, RwLock};
+use tokio::sync::{mpsc, Notify, RwLock};
 use tokio_stream::{wrappers::ReceiverStream, wrappers::TcpListenerStream, StreamExt};
 use tonic::transport::Server;
 use tonic::{Request, Response, Status};
@@ -30,6 +30,7 @@ mod protocol;
 pub const PROTOCOL_VERSION: u32 = 1;
 const DEFAULT_MANAGER_LIFECYCLE_TIMEOUT: Duration =
     Duration::from_secs(DEFAULT_GAGGLE_TIMEOUT_SECONDS as u64);
+const METRIC_STREAM_FLUSH_INTERVAL: usize = 1_024;
 
 #[derive(Debug, Clone, Copy)]
 enum LifecycleStage {
@@ -584,21 +585,36 @@ pub async fn serve_manager_with_timeout(
     let incoming = TcpListenerStream::new(listener);
     let server_manager = manager.clone();
     let wait_manager = manager.clone();
-    let (lifecycle_result_tx, lifecycle_result_rx) = oneshot::channel();
 
-    Server::builder()
-        .add_service(pb::gaggle_server::GaggleServer::new(server_manager))
-        .serve_with_incoming_shutdown(incoming, async move {
-            let result = run_manager_lifecycle(wait_manager, lifecycle_timeout).await;
-            let _ = lifecycle_result_tx.send(result);
-        })
-        .await?;
+    let mut server = tokio::spawn(async move {
+        Server::builder()
+            .add_service(pb::gaggle_server::GaggleServer::new(server_manager))
+            .serve_with_incoming(incoming)
+            .await
+    });
 
-    lifecycle_result_rx.await.unwrap_or_else(|_| {
-        Err(ManagerError::WorkerFailed(
-            "manager lifecycle stopped".to_string(),
-        ))
-    })?;
+    tokio::select! {
+        lifecycle_result = run_manager_lifecycle(wait_manager, lifecycle_timeout) => {
+            server.abort();
+            let _ = server.await;
+            lifecycle_result?;
+        }
+        server_result = &mut server => {
+            match server_result {
+                Ok(Ok(())) => {
+                    return Err(ManagerError::WorkerFailed(
+                        "manager server stopped before lifecycle completed".to_string(),
+                    ));
+                }
+                Ok(Err(error)) => return Err(ManagerError::Transport(error)),
+                Err(error) => {
+                    return Err(ManagerError::WorkerFailed(format!(
+                        "manager server task failed: {error}"
+                    )));
+                }
+            }
+        }
+    }
 
     Ok(())
 }
@@ -674,7 +690,7 @@ impl pb::gaggle_server::Gaggle for Manager {
     ) -> Result<Response<pb::StreamMetricsResponse>, Status> {
         let mut stream = request.into_inner();
         let mut accepted_metrics = 0;
-        let mut worker_metrics = Vec::new();
+        let mut worker_metrics = Vec::with_capacity(METRIC_STREAM_FLUSH_INTERVAL);
 
         while let Some(metric) = stream.next().await {
             let metric = match metric {
@@ -695,9 +711,19 @@ impl pb::gaggle_server::Gaggle for Manager {
             };
             worker_metrics.push(metric);
             accepted_metrics += 1;
+
+            if worker_metrics.len() >= METRIC_STREAM_FLUSH_INTERVAL {
+                self.state
+                    .metrics
+                    .write()
+                    .await
+                    .extend(worker_metrics.drain(..));
+            }
         }
 
-        self.state.metrics.write().await.extend(worker_metrics);
+        if !worker_metrics.is_empty() {
+            self.state.metrics.write().await.extend(worker_metrics);
+        }
         self.state
             .accepted_metrics
             .fetch_add(accepted_metrics, Ordering::Relaxed);
