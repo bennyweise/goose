@@ -469,6 +469,60 @@ async fn gaggle_manager_lifecycle_times_out_waiting_for_metric_streams() {
 }
 
 #[tokio::test]
+async fn gaggle_manager_lifecycle_treats_worker_status_as_progress() {
+    let manager = manager(1, false);
+    let mut stream = register_worker_stream(&manager, "worker-1").await;
+    stream
+        .next()
+        .await
+        .expect("manager should send prepare")
+        .expect("prepare should be valid");
+
+    let lifecycle_manager = manager.clone();
+    let lifecycle = tokio::spawn(async move {
+        run_manager_lifecycle(lifecycle_manager, TEST_LIFECYCLE_TIMEOUT).await
+    });
+
+    for _ in 0..5 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        manager
+            .send_status(Request::new(pb::WorkerStatus {
+                worker_id: "worker-1".to_string(),
+                phase: "running".to_string(),
+                active_users: 1,
+                total_users: 1,
+                completed_users: 0,
+                last_error: String::new(),
+            }))
+            .await
+            .expect("worker heartbeat should be accepted");
+    }
+
+    manager
+        .send_status(Request::new(pb::WorkerStatus {
+            worker_id: "worker-1".to_string(),
+            phase: "completed".to_string(),
+            active_users: 0,
+            total_users: 1,
+            completed_users: 1,
+            last_error: String::new(),
+        }))
+        .await
+        .expect("worker completion should be accepted");
+    manager
+        .state
+        .events_tx
+        .send(ManagerEvent::MetricStreamEnded("worker-1".to_string()))
+        .await
+        .expect("metric stream end should be queued");
+
+    lifecycle
+        .await
+        .expect("lifecycle task should finish")
+        .expect("worker heartbeats should prevent inactivity timeout");
+}
+
+#[tokio::test]
 async fn gaggle_manager_lifecycle_fails_when_worker_reports_failure() {
     let manager = manager(1, false);
     let mut stream = register_worker_stream(&manager, "worker-1").await;

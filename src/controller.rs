@@ -716,9 +716,14 @@ impl GooseAttack {
                                 if self.attack_mode == crate::AttackMode::Manager {
                                     if let Some(manager) = &goose_attack_run_state.gaggle_manager {
                                         let manager = manager.clone();
-                                        let (respond_tx, respond_rx) = tokio::sync::oneshot::channel();
+                                        let (respond_tx, respond_rx) =
+                                            tokio::sync::oneshot::channel();
                                         tokio::spawn(async move {
-                                            let response = manager.get_gaggle_status(tonic::Request::new(crate::gaggle::pb::Empty {})).await;
+                                            let response = manager
+                                                .get_gaggle_status(tonic::Request::new(
+                                                    crate::gaggle::pb::Empty {},
+                                                ))
+                                                .await;
                                             if let Ok(response) = response {
                                                 let _ = respond_tx.send(response.into_inner());
                                             }

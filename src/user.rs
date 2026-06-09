@@ -228,7 +228,7 @@ async fn record_scenario(
                 thread_user.pending_transaction.take(),
             ) {
                 // Save fields needed for atomic counter before moving request.
-                let method = request.raw.method;
+                let method_label = request.raw.method_label().to_string();
                 let name = request.name.clone();
                 let success = request.success;
                 let _ = metrics_channel.send(GooseMetric::All {
@@ -238,7 +238,7 @@ async fn record_scenario(
                 });
                 // Increment at actual send time so metrics reset can't zero the counter
                 // before the parent processes this request.
-                thread_user.increment_request_counter(&method, &name, success);
+                thread_user.increment_request_counter_by_label(&method_label, &name, success);
             } else {
                 // Fall back to individual sends when the pending metrics don't align.
                 let _ = thread_user.flush_pending_metrics();

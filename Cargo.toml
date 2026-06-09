@@ -67,6 +67,7 @@ gaggle = ["prost", "tokio-stream", "tokio-stream/net", "tonic"]
 pdf-reports = ["headless_chrome", "urlencoding"]
 
 [build-dependencies]
+protoc-bin-vendored = "3"
 tonic-build = "0.12"
 
 [dev-dependencies]

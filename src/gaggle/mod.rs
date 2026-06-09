@@ -70,6 +70,7 @@ enum ManagerEvent {
     /// A worker has reported a fatal failure.
     WorkerFailed(String, String), // worker_id, error
     /// External command to stop the test.
+    #[allow(dead_code)]
     Stop,
 }
 
@@ -319,7 +320,7 @@ impl fmt::Display for ManagerError {
                 timeout,
             } => write!(
                 formatter,
-                "Gaggle manager timed out waiting for {stage}: {observed_workers}/{expected_workers} worker(s) observed within {timeout:?}"
+                "Gaggle manager timed out waiting for {stage}: no worker progress observed for {timeout:?}; {observed_workers}/{expected_workers} worker(s) observed"
             ),
             ManagerError::WorkerFailed(error) => write!(formatter, "Gaggle worker failed: {error}"),
         }
@@ -364,6 +365,8 @@ struct ManagerState {
     metrics_tx: mpsc::Sender<AggregatorMessage>,
     stage: RwLock<ManagerStage>,
     events_tx: mpsc::Sender<ManagerEvent>,
+    progress_events: AtomicUsize,
+    progress_changed: Notify,
 }
 
 #[derive(Debug)]
@@ -416,6 +419,8 @@ impl Manager {
             metrics_tx,
             stage: RwLock::new(ManagerStage::WaitingForWorkers),
             events_tx,
+            progress_events: AtomicUsize::new(0),
+            progress_changed: Notify::new(),
         });
 
         let state_clone = state.clone();
@@ -433,6 +438,8 @@ impl Manager {
                                 state_clone.effective_config.no_status_codes,
                             );
                         }
+                        state_clone.progress_events.fetch_add(1, Ordering::Relaxed);
+                        state_clone.progress_changed.notify_waiters();
                     }
                     AggregatorMessage::StreamEnd(worker_id) => {
                         let _ = state_clone
@@ -444,7 +451,9 @@ impl Manager {
             }
         });
 
-        let manager = Manager { state: state.clone() };
+        let manager = Manager {
+            state: state.clone(),
+        };
         tokio::spawn(async move {
             while let Some(event) = events_rx.recv().await {
                 if let Err(e) = manager.handle_event(event).await {
@@ -463,6 +472,7 @@ impl Manager {
         match event {
             ManagerEvent::WorkerRegistered(worker_id) => {
                 info!("worker {worker_id} registered");
+                self.record_progress();
                 if current_stage == ManagerStage::WaitingForWorkers {
                     let count = self.connected_workers_count().await;
                     if count >= self.state.expect_workers {
@@ -471,7 +481,11 @@ impl Manager {
                 }
             }
             ManagerEvent::WorkerStatus(status) => {
-                debug!("worker {} reported phase: {}", status.worker_id, status.phase);
+                debug!(
+                    "worker {} reported phase: {}",
+                    status.worker_id, status.phase
+                );
+                self.record_progress();
                 let mut workers = self.state.workers.write().await;
                 if let Some(worker) = workers.get_mut(&status.worker_id) {
                     worker.last_seen = Some(Instant::now());
@@ -487,6 +501,7 @@ impl Manager {
             }
             ManagerEvent::MetricStreamEnded(worker_id) => {
                 debug!("worker {worker_id} metric stream ended");
+                self.record_progress();
                 let count = self.state.metric_streams.fetch_add(1, Ordering::Relaxed) + 1;
                 if count >= self.state.expect_workers {
                     self.state.all_metric_streams_received.notify_waiters();
@@ -495,15 +510,26 @@ impl Manager {
             ManagerEvent::WorkerFailed(worker_id, error) => {
                 let message = format!("worker {worker_id} failed: {error}");
                 error!("{message}");
+                self.record_progress();
                 self.record_worker_failure(message).await;
             }
             ManagerEvent::Stop => {
                 info!("stopping Gaggle cluster");
+                self.record_progress();
                 self.shutdown_workers().await;
             }
         }
 
         Ok(())
+    }
+
+    fn record_progress(&self) {
+        self.state.progress_events.fetch_add(1, Ordering::Relaxed);
+        self.state.progress_changed.notify_waiters();
+    }
+
+    fn progress_count(&self) -> usize {
+        self.state.progress_events.load(Ordering::Relaxed)
     }
 
     pub async fn connected_workers_count(&self) -> usize {
@@ -539,10 +565,23 @@ impl Manager {
         match stage {
             ManagerStage::WaitingForWorkers => self.connected_workers_count().await,
             ManagerStage::Stopping => self.state.completed_workers.read().await.len(),
-            ManagerStage::Aggregating => {
-                self.state.metric_streams.load(Ordering::Relaxed)
-            }
+            ManagerStage::Aggregating => self.state.metric_streams.load(Ordering::Relaxed),
             _ => 0,
+        }
+    }
+
+    async fn stage_complete(&self, stage: ManagerStage) -> bool {
+        match stage {
+            ManagerStage::WaitingForWorkers => {
+                self.connected_workers_count().await >= self.state.expect_workers
+            }
+            ManagerStage::Stopping => {
+                self.state.completed_workers.read().await.len() >= self.state.expect_workers
+            }
+            ManagerStage::Aggregating => {
+                self.state.metric_streams.load(Ordering::Relaxed) >= self.state.expect_workers
+            }
+            ManagerStage::Running | ManagerStage::Finished => true,
         }
     }
 
@@ -649,30 +688,37 @@ impl Manager {
     }
 }
 
-async fn wait_for_stage<F>(
+async fn wait_for_stage(
     manager: &Manager,
     stage: ManagerStage,
     timeout: Duration,
-    wait: F,
-) -> Result<(), ManagerError>
-where
-    F: std::future::Future<Output = Result<(), ManagerError>>,
-{
-    match tokio::time::timeout(timeout, wait).await {
-        Ok(result) => result,
-        Err(_) => Err(manager.timeout_error(stage, timeout).await),
+) -> Result<(), ManagerError> {
+    loop {
+        if let Some(error) = manager.worker_failure().await {
+            return Err(ManagerError::WorkerFailed(error));
+        }
+        if manager.stage_complete(stage).await {
+            return Ok(());
+        }
+
+        let progress_count = manager.progress_count();
+        let progress_changed = manager.state.progress_changed.notified();
+        match tokio::time::timeout(timeout, progress_changed).await {
+            Ok(()) => {}
+            Err(_) => {
+                if manager.progress_count() == progress_count
+                    && !manager.stage_complete(stage).await
+                {
+                    return Err(manager.timeout_error(stage, timeout).await);
+                }
+            }
+        }
     }
 }
 
 async fn run_manager_lifecycle(manager: Manager, timeout: Duration) -> Result<(), ManagerError> {
     let result = async {
-        wait_for_stage(
-            &manager,
-            ManagerStage::WaitingForWorkers,
-            timeout,
-            manager.wait_for_expected_workers(),
-        )
-        .await?;
+        wait_for_stage(&manager, ManagerStage::WaitingForWorkers, timeout).await?;
 
         {
             let mut stage = manager.state.stage.write().await;
@@ -680,25 +726,13 @@ async fn run_manager_lifecycle(manager: Manager, timeout: Duration) -> Result<()
         }
         manager.run_workers().await?;
 
-        wait_for_stage(
-            &manager,
-            ManagerStage::Stopping,
-            timeout,
-            manager.wait_for_worker_completion(),
-        )
-        .await?;
+        wait_for_stage(&manager, ManagerStage::Stopping, timeout).await?;
 
         {
             let mut stage = manager.state.stage.write().await;
             *stage = ManagerStage::Aggregating;
         }
-        wait_for_stage(
-            &manager,
-            ManagerStage::Aggregating,
-            timeout,
-            manager.wait_for_worker_metric_streams(),
-        )
-        .await?;
+        wait_for_stage(&manager, ManagerStage::Aggregating, timeout).await?;
 
         {
             let mut stage = manager.state.stage.write().await;
@@ -832,7 +866,11 @@ impl pb::gaggle_server::Gaggle for Manager {
         let worker_id = request.worker_id;
         drop(workers);
 
-        let _ = self.state.events_tx.send(ManagerEvent::WorkerRegistered(worker_id)).await;
+        let _ = self
+            .state
+            .events_tx
+            .send(ManagerEvent::WorkerRegistered(worker_id))
+            .await;
 
         let mut config = self.state.effective_config.clone();
         config.worker_index = worker_index;
@@ -888,7 +926,11 @@ impl pb::gaggle_server::Gaggle for Manager {
             .accepted_metrics
             .fetch_add(accepted_metrics, Ordering::Relaxed);
 
-        let _ = self.state.metrics_tx.send(AggregatorMessage::StreamEnd("unknown".to_string())).await;
+        let _ = self
+            .state
+            .metrics_tx
+            .send(AggregatorMessage::StreamEnd("unknown".to_string()))
+            .await;
 
         Ok(Response::new(pb::StreamMetricsResponse {
             accepted_metrics: accepted_metrics as u64,
@@ -909,9 +951,17 @@ impl pb::gaggle_server::Gaggle for Manager {
                     status.worker_id, status.last_error
                 )
             };
-            let _ = self.state.events_tx.send(ManagerEvent::WorkerFailed(status.worker_id, error)).await;
+            let _ = self
+                .state
+                .events_tx
+                .send(ManagerEvent::WorkerFailed(status.worker_id, error))
+                .await;
         } else {
-            let _ = self.state.events_tx.send(ManagerEvent::WorkerStatus(status)).await;
+            let _ = self
+                .state
+                .events_tx
+                .send(ManagerEvent::WorkerStatus(status))
+                .await;
         }
 
         Ok(Response::new(pb::Empty {}))

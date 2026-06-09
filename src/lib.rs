@@ -1137,7 +1137,8 @@ impl GooseAttack {
             let mut backoff = Duration::from_secs(1);
 
             loop {
-                match gaggle::pb::gaggle_client::GaggleClient::connect(manager_endpoint.clone()).await
+                match gaggle::pb::gaggle_client::GaggleClient::connect(manager_endpoint.clone())
+                    .await
                 {
                     Ok(mut client) => {
                         backoff = Duration::from_secs(1);
@@ -1153,14 +1154,40 @@ impl GooseAttack {
                             m.map(|m| (m, rx))
                         });
 
-                        if let Err(error) = client.stream_metrics(stream).await {
-                            info!("Gaggle metrics stream to {manager_endpoint} failed: {error}");
+                        match client.stream_metrics(stream).await {
+                            Ok(_) => {
+                                debug!("Gaggle metrics stream to {manager_endpoint} completed");
+                                break;
+                            }
+                            Err(error) => {
+                                let receiver_closed = {
+                                    let rx_lock = manager_metrics_rx.lock().await;
+                                    rx_lock.is_closed() && rx_lock.is_empty()
+                                };
+                                if receiver_closed {
+                                    debug!(
+                                        "Gaggle metrics stream to {manager_endpoint} closed after shutdown: {error}"
+                                    );
+                                    break;
+                                }
+                                info!(
+                                    "Gaggle metrics stream to {manager_endpoint} failed: {error}"
+                                );
+                            }
                         }
                     }
                     Err(error) => {
-                        info!(
-                            "failed to connect to Gaggle manager at {manager_endpoint}: {error}"
-                        );
+                        let receiver_closed = {
+                            let rx_lock = manager_metrics_rx.lock().await;
+                            rx_lock.is_closed() && rx_lock.is_empty()
+                        };
+                        if receiver_closed {
+                            debug!(
+                                "Gaggle metrics stream to {manager_endpoint} stopped after shutdown"
+                            );
+                            break;
+                        }
+                        info!("failed to connect to Gaggle manager at {manager_endpoint}: {error}");
                         tokio::time::sleep(backoff).await;
                         backoff = std::cmp::min(backoff * 2, Duration::from_secs(30));
                     }
@@ -1337,9 +1364,39 @@ impl GooseAttack {
                     }
                     let load_test_hash = self.metrics.hash;
                     let total_users = self.metrics.total_users as u64;
+                    let heartbeat_endpoint = manager_endpoint.clone();
+                    let heartbeat_worker_id = worker_id.clone();
+                    let heartbeat_timeout = Duration::from_secs(
+                        self.configuration
+                            .gaggle_timeout
+                            .unwrap_or(config::DEFAULT_GAGGLE_TIMEOUT_SECONDS)
+                            as u64,
+                    );
+                    let heartbeat_interval =
+                        Duration::from_millis((heartbeat_timeout.as_millis() / 3).max(250) as u64);
+                    let heartbeat = tokio::spawn(async move {
+                        let mut interval = tokio::time::interval(heartbeat_interval);
+                        loop {
+                            interval.tick().await;
+                            if let Err(error) = gaggle::send_worker_status_to_manager(
+                                heartbeat_endpoint.clone(),
+                                heartbeat_worker_id.clone(),
+                                "running".to_string(),
+                                total_users,
+                                total_users,
+                                0,
+                                String::new(),
+                            )
+                            .await
+                            {
+                                debug!("failed to send Gaggle worker heartbeat: {error}");
+                            }
+                        }
+                    });
                     self = match self.start_attack().await {
                         Ok(goose_attack) => goose_attack,
                         Err(error) => {
+                            heartbeat.abort();
                             let _ = gaggle::send_worker_status_to_manager(
                                 manager_endpoint.clone(),
                                 worker_id.clone(),
@@ -1353,6 +1410,7 @@ impl GooseAttack {
                             return Err(error);
                         }
                     };
+                    heartbeat.abort();
                     self.metrics.hash = load_test_hash;
                     gaggle::send_worker_status_to_manager(
                         manager_endpoint.clone(),

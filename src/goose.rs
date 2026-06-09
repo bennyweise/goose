@@ -2096,13 +2096,13 @@ impl GooseUser {
     pub(crate) fn flush_pending_request(&mut self) -> TransactionResult {
         if let Some(request) = self.pending_request.take() {
             // Save fields needed for atomic counter before moving request.
-            let method = request.raw.method;
+            let method_label = request.raw.method_label().to_string();
             let name = request.name.clone();
             let success = request.success;
             self.send_request_metric_now(request)?;
             // Increment at actual send time so metrics reset can't zero the counter
             // before the parent processes this request.
-            self.increment_request_counter(&method, &name, success);
+            self.increment_request_counter_by_label(&method_label, &name, success);
         }
         Ok(())
     }
@@ -2153,15 +2153,15 @@ impl GooseUser {
     ///
     /// Uses the per-user cache to avoid repeated mutex lookups on the shared registry.
     /// Formats the key into a reusable buffer to avoid per-request heap allocation.
-    pub(crate) fn increment_request_counter(
+    pub(crate) fn increment_request_counter_by_label(
         &mut self,
-        method: &GooseMethod,
+        method_label: &str,
         name: &str,
         success: bool,
     ) {
         if let Some(registry) = &self.request_counters {
             self.counter_key_buf.clear();
-            let _ = write!(self.counter_key_buf, "{} {}", method, name);
+            let _ = write!(self.counter_key_buf, "{} {}", method_label, name);
             // Fast path: check the local cache with a borrowed key (no allocation).
             if !self
                 .request_counter_cache
@@ -4339,6 +4339,32 @@ mod tests {
         assert_eq!(m.status_code, 200);
         assert_eq!(m.raw.custom_method, "GRPC");
         assert_eq!(m.raw.method_label(), "GRPC");
+    }
+
+    #[tokio::test]
+    async fn record_custom_request_increments_custom_method_counter() {
+        let (mut user, rx) = setup_user_with_channel();
+        let counters = GooseRequestCounterRegistry::default();
+        user.request_counters = Some(counters.clone());
+
+        user.record_custom_request("GRPC", "rpc_call", 100, true, Some(200), None)
+            .await
+            .expect("record_custom_request should accept a status_code");
+
+        user.flush_pending_request().unwrap();
+        let m = recv_request_metric(&rx);
+        assert_eq!(m.raw.method_label(), "GRPC");
+
+        let registry = counters.lock().expect("counter registry should lock");
+        let counter = registry
+            .get("GRPC rpc_call")
+            .expect("custom method counter should use display method label");
+        assert_eq!(counter.success.load(AtomicOrdering::Relaxed), 1);
+        assert_eq!(counter.failure.load(AtomicOrdering::Relaxed), 0);
+        assert!(
+            !registry.contains_key("CUSTOM rpc_call"),
+            "custom counters must match aggregate keys"
+        );
     }
 
     #[tokio::test]

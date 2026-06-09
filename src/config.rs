@@ -17,7 +17,7 @@ use crate::test_plan::TestPlan;
 use crate::util;
 use crate::{GooseAttack, GooseError};
 
-/// Built-in Manager lifecycle timeout for Gaggle, in seconds.
+/// Built-in Manager lifecycle inactivity timeout for Gaggle, in seconds.
 #[cfg(feature = "gaggle")]
 pub(crate) const DEFAULT_GAGGLE_TIMEOUT_SECONDS: usize = 60;
 
@@ -259,7 +259,7 @@ pub struct GooseConfiguration {
     #[cfg(feature = "gaggle")]
     #[options(no_short)]
     pub no_hash_check: bool,
-    /// Sets Manager lifecycle timeout, in seconds (default: 60)
+    /// Sets Manager lifecycle inactivity timeout, in seconds (default: 60)
     #[cfg(feature = "gaggle")]
     #[options(no_short, meta = "VALUE")]
     pub gaggle_timeout: Option<usize>,
@@ -3170,8 +3170,10 @@ mod test {
     #[cfg(feature = "gaggle")]
     #[test]
     fn configure_gaggle_timeout_from_cli_and_default() {
-        let mut defaults = GooseDefaults::default();
-        defaults.gaggle_timeout = Some(45);
+        let defaults = GooseDefaults {
+            gaggle_timeout: Some(45),
+            ..Default::default()
+        };
         let mut configuration = GooseConfiguration::parse_args_default(&[
             "--manager",
             "--expect-workers",
